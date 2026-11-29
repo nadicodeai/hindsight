@@ -246,6 +246,25 @@ def _clears_min_scores(result: Any, floors: dict[str, float]) -> bool:
     return all((value := getattr(scores, name, None)) is not None and value >= floor for name, floor in floors.items())
 
 
+def _filter_by_min_scores(results: list[Any], floors: dict[str, float] | None) -> list[Any]:
+    """Filter a bank's recall results against *floors*, degrading safely when the reranker fell back to RRF.
+
+    When Hindsight's MultiCrossEncoder degrades to ``rrf``, the server ignores ``min_scores.reranker``
+    and returns every result with ``scores.reranker = None``. Dropping ``reranker`` from the active
+    floor whenever no result in the batch carries a reranker score keeps failover from returning an
+    empty block, while preserving every other configured floor (such as ``semantic``)."""
+    if not floors or not results:
+        return results
+    active = floors
+    if "reranker" in floors and not any(
+        getattr(getattr(r, "scores", None), "reranker", None) is not None for r in results
+    ):
+        active = {name: floor for name, floor in floors.items() if name != "reranker"}
+        if not active:
+            return results
+    return [r for r in results if _clears_min_scores(r, active)]
+
+
 def _normalize_observation_scopes(value: Any) -> Any:
     """Normalize observation_scopes to a keyword string, ``list[list[str]]`` (one inner
     list per consolidation pass), or ``None`` (Hindsight's ``combined`` default).

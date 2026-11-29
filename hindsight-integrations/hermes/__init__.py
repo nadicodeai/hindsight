@@ -77,6 +77,7 @@ from .settings import (
     _daemon_llm_provider,
     _discover_cwd_bank_id,
     _fill_tag_templates,
+    _filter_by_min_scores,
     _format_memory,
     _normalize_min_scores,
     _normalize_observation_scopes,
@@ -526,9 +527,36 @@ _FOR_PROPERTY = {
 
 _AUDIENCE_RETAIN_DESCRIPTION = (
     RETAIN_SCHEMA["description"] + " This conversation is saved to memory on its own after each reply, so do not "
-    "save again what was just said: save only what the conversation does not hold, such as a fact read in a "
-    "document or found with a tool, a fact for everyone, or the correction of a memory that is wrong."
+    "save again what was just said: save only what the conversation does not hold, such as a fact found with an "
+    "external tool, a fact for everyone, or the correction of a memory that is wrong. Do not copy company Brain "
+    "files into memory."
 )
+
+SUBJECT_SCHEMA = {
+    "name": "long_term_memory_subject",
+    "description": (
+        "Browse or read durable observations grouped by subject (customer, supplier, job order, person, or topic) "
+        "from Nadia long-term memory, strictly filtered to what this conversation may read, without model synthesis. "
+        "Pass subject to inspect one subject's observations, or omit it to list subjects."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "subject": {
+                "type": "string",
+                "description": "Optional subject, customer, supplier, job order, or topic name to filter by.",
+            },
+            "offset": {
+                "type": "integer",
+                "description": "Number of matching items to skip for pagination (default 0).",
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum matching items to return (default 40, max 100).",
+            },
+        },
+    },
+}
 
 _CLIENT_PROPERTY = {
     "type": "string",
@@ -720,7 +748,10 @@ _MANAGEABLE_SETTINGS = {
     "speaker_resolver": "HINDSIGHT_SPEAKER_RESOLVER",
     "recall_cron": "HINDSIGHT_RECALL_CRON",
     "recall_query_strip_patterns": "HINDSIGHT_RECALL_QUERY_STRIP_PATTERNS",
+    "retain_strip_patterns": "HINDSIGHT_RETAIN_STRIP_PATTERNS",
+    "recall_max_tokens": "HINDSIGHT_RECALL_MAX_TOKENS",
     "recall_max_tokens_mode": "HINDSIGHT_RECALL_MAX_TOKENS_MODE",
+    "recall_min_scores": "HINDSIGHT_RECALL_MIN_SCORES",
     "api_url": "HINDSIGHT_API_URL",
 }
 _IDENTITY_SETTINGS = ("company_name", "owner_name", "agent_name")
@@ -799,7 +830,10 @@ def _env_config() -> dict:
         "recall_sync": _scoped_flag("HINDSIGHT_RECALL_SYNC", False),
         "recall_cron": _scoped_flag("HINDSIGHT_RECALL_CRON", False),
         "recall_query_strip_patterns": _scoped_setting("HINDSIGHT_RECALL_QUERY_STRIP_PATTERNS", ""),
+        "retain_strip_patterns": _scoped_setting("HINDSIGHT_RETAIN_STRIP_PATTERNS", ""),
+        "recall_max_tokens": _scoped_setting("HINDSIGHT_RECALL_MAX_TOKENS", ""),
         "recall_max_tokens_mode": _scoped_setting("HINDSIGHT_RECALL_MAX_TOKENS_MODE", ""),
+        "recall_min_scores": _scoped_setting("HINDSIGHT_RECALL_MIN_SCORES", ""),
         "banks": {
             "hermes": {
                 "bankId": get_secret("HINDSIGHT_BANK_ID", "") or "hermes",
@@ -932,6 +966,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
         self._speaker = self._session_speaker = self._buffered_speaker = ""
         self._speaker_groups: tuple[str, ...] = ()
+        self._speaker_roster: tuple[str, ...] = ()
         self._effective_platform = self._effective_chat_type = self._effective_chat_id = ""
         self._turn_audience: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_audience_{id(self)}")
         self._turn_said_to_the_agents: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -940,6 +975,9 @@ class HindsightMemoryProvider(MemoryProvider):
         self._turn_speaker: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_speaker_{id(self)}")
         self._turn_speaker_groups: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
             f"hindsight_turn_speaker_groups_{id(self)}"
+        )
+        self._turn_speaker_roster: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+            f"hindsight_turn_speaker_roster_{id(self)}"
         )
         self._turn_inside: contextvars.ContextVar[bool] = contextvars.ContextVar(f"hindsight_turn_inside_{id(self)}")
         self._turn_bank_id: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_bank_id_{id(self)}")
@@ -2080,6 +2118,7 @@ class HindsightMemoryProvider(MemoryProvider):
                 else _spoken_name(active_user_name) or _spoken_name(active_user_id) or "the person"
             )
             groups: tuple[str, ...] = ()
+            roster: tuple[str, ...] = ()
         else:
             eff_platform = str(resolved.get("platform") or self._platform).strip() or self._platform
             eff_chat_type = (
@@ -2103,10 +2142,12 @@ class HindsightMemoryProvider(MemoryProvider):
                 else _spoken_name(active_user_name) or _spoken_name(active_user_id) or "the person"
             )
             groups = tuple(g for item in (resolved.get("groups") or ()) if (g := _spoken_name(item)))
+            roster = tuple(r for item in (resolved.get("roster") or ()) if (r := _spoken_name(item)))
         self._person = person
         self._inside = inside
         self._speaker = speaker
         self._speaker_groups = groups
+        self._speaker_roster = roster
         self._effective_platform = eff_platform
         self._effective_chat_type = eff_chat_type
         self._effective_chat_id = eff_chat_id
@@ -2201,6 +2242,7 @@ class HindsightMemoryProvider(MemoryProvider):
             self._turn_said_to_the_agents.set(self._said_to_the_agents)
             self._turn_speaker.set(self._speaker)
             self._turn_speaker_groups.set(self._speaker_groups)
+            self._turn_speaker_roster.set(self._speaker_roster)
             self._turn_inside.set(self._inside)
             self._turn_bank_id.set(self._bank_id)
             self._turn_platform.set(self._effective_platform)
@@ -2420,6 +2462,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._recall_split_tokens = cfg.get("recall_max_tokens_mode") == "split"
         self._recall_max_input_chars = _parse_int_setting(cfg.get("recall_max_input_chars"), 800)
         self._recall_query_strip_patterns = _compile_line_patterns(cfg.get("recall_query_strip_patterns"))
+        self._retain_strip_patterns = _compile_line_patterns(cfg.get("retain_strip_patterns"))
         # A page or a mental model is written from the whole bank, every audience's memories together,
         # while an inside conversation reads only what its audience may: with inside_platforms set,
         # neither reaches the agent.
@@ -2650,7 +2693,12 @@ class HindsightMemoryProvider(MemoryProvider):
         # share. Each bank keeps at least one token so a tiny budget still asks every bank (#5426).
         if self._recall_split_tokens:
             max_tokens = max(1, max_tokens // len(bank_ids))
-        kwargs: dict = {"query": query, "budget": self._budget, "max_tokens": max_tokens}
+        kwargs: dict = {
+            "query": query,
+            "budget": self._budget,
+            "max_tokens": max_tokens,
+            "query_timestamp": _event_timestamp(),
+        }
         if self._recall_exclude_tags:
             # The server takes tags or tag_groups, not both, and ANDs top-level groups: the include
             # filter moves into the groups. any_strict in the NOT skips only memories that carry an
@@ -2711,12 +2759,20 @@ class HindsightMemoryProvider(MemoryProvider):
                 self._mark_bank_ok("recall", bank_id)
             bank_results = resp.results or []
             if self._recall_min_scores:
-                bank_results = [r for r in bank_results if _clears_min_scores(r, self._recall_min_scores)]
-            # Drop only what an earlier bank already returned; one bank's own answer passes
-            # through untouched, so a single-bank recall is exactly the server's response.
-            kept = [r for r in bank_results if getattr(r, "text", None) not in seen]
-            results.extend(kept)
-            seen.update(text for r in kept if (text := getattr(r, "text", None)))
+                bank_results = _filter_by_min_scores(bank_results, self._recall_min_scores)
+            if getattr(self, "_audience", False):
+                for item in bank_results:
+                    raw_text = getattr(item, "text", None)
+                    key = " ".join(raw_text.split()) if isinstance(raw_text, str) else None
+                    if key and key in seen:
+                        continue
+                    if key:
+                        seen.add(key)
+                    results.append(item)
+            else:
+                kept = [r for r in bank_results if getattr(r, "text", None) not in seen]
+                results.extend(kept)
+                seen.update(text for r in kept if (text := getattr(r, "text", None)))
         if getattr(self, "_audience", False) and len(bank_ids) > 1:
             results.sort(key=lambda r: getattr(getattr(r, "scores", None), "final", 0) or 0, reverse=True)
         return results
@@ -2782,11 +2838,15 @@ class HindsightMemoryProvider(MemoryProvider):
             logger.debug("Prefetch: no results available")
             return ""
         logger.debug("Prefetch: returning %d chars of context", len(result))
-        header = self._recall_prompt_preamble or (
+        default_preamble = (
             "# Nadia long-term memory (persistent cross-session context)\n"
+            "Use this as prior conversational context. Company rules and Brain files outrank recalled memory when they disagree."
+            if getattr(self, "_audience", False)
+            else "# Nadia long-term memory (persistent cross-session context)\n"
             "Use this to answer questions about the user and prior sessions. "
             "Do not call tools to look up information that is already present here."
         )
+        header = self._recall_prompt_preamble or default_preamble
         return f"{header}\n\n{result}"
 
     def _join_prefetch(self, timeout: float, *, log: bool = False) -> None:
@@ -2876,6 +2936,8 @@ class HindsightMemoryProvider(MemoryProvider):
         speaker = self._turn_speaker.get(self._speaker)
         user_prefix = speaker if named else self._retain_user_prefix
         assistant_prefix = self._agent_name if named else self._retain_assistant_prefix
+        if self._retain_strip_patterns:
+            user_content = _strip_query_lines(user_content, self._retain_strip_patterns)
         user_role, user_label = ("user", user_prefix) if bot_label is None else (_ANOTHER_AGENT, bot_label)
         messages = [{"role": user_role, "content": f"{user_label}: {user_content}", "timestamp": now}]
         if tool_calls:
@@ -2889,11 +2951,12 @@ class HindsightMemoryProvider(MemoryProvider):
         speaker = self._turn_speaker.get(self._speaker)
         if inside:
             groups = self._turn_speaker_groups.get(self._speaker_groups)
+            roster = self._turn_speaker_roster.get(self._speaker_roster)
             who = f"{speaker} ({', '.join(groups)})" if groups else speaker
+            roster_note = f" Colleagues: {', '.join(roster)}." if roster else ""
             return (
-                f"An internal conversation at {self._company}: {who}, who works at {self._company}, talks "
-                f"with {self._agent_name}, one of {self._company}'s AI agents. {speaker} is one of the "
-                "company's own people, not a customer or a supplier."
+                f"Internal conversation with {who} (colleague, not a customer or supplier) and "
+                f"assistant {self._agent_name}.{roster_note}"
             )
         platform = self._turn_platform.get(self._effective_platform or self._platform)
         return (
@@ -3136,6 +3199,7 @@ class HindsightMemoryProvider(MemoryProvider):
             self._buffered_audience, self._buffered_said_to_the_agents = audience, said_to_the_agents
             self._buffered_speaker, self._buffered_bank_id = speaker, bank_id
             self._buffered_speaker_groups = self._turn_speaker_groups.get(self._speaker_groups)
+            self._buffered_speaker_roster = self._turn_speaker_roster.get(self._speaker_roster)
             self._buffered_inside = self._turn_inside.get(self._inside)
             self._buffered_platform = self._turn_platform.get(self._effective_platform or self._platform)
             self._buffered_chat_type = self._turn_chat_type.get(self._effective_chat_type or self._chat_type)
@@ -3266,7 +3330,14 @@ class HindsightMemoryProvider(MemoryProvider):
                 **_with_property(RETAIN_SCHEMA, "for", _FOR_PROPERTY),
                 "description": _AUDIENCE_RETAIN_DESCRIPTION,
             }
-        schemas = [recall, REFLECT_SCHEMA] if self._writes_disabled else [retain, recall, REFLECT_SCHEMA]
+        if getattr(self, "_audience", False):
+            schemas = (
+                [recall, SUBJECT_SCHEMA, REFLECT_SCHEMA]
+                if self._writes_disabled
+                else [retain, recall, SUBJECT_SCHEMA, REFLECT_SCHEMA]
+            )
+        else:
+            schemas = [recall, REFLECT_SCHEMA] if self._writes_disabled else [retain, recall, REFLECT_SCHEMA]
         if self._page_tools:
             schemas += [SEARCH_PAGES_SCHEMA, READ_PAGE_SCHEMA, LIST_PAGES_SCHEMA]
         if self._page_create_tool and not self._writes_disabled:
@@ -3279,7 +3350,11 @@ class HindsightMemoryProvider(MemoryProvider):
         Recall and the page reads: retain and page creation write to the bank, and reflect may
         consolidate server-side. Hermes intersects this with :meth:`get_tool_schemas`, so ``context``
         mode exposes none."""
-        return ["long_term_memory_search", "hindsight_search_pages", "hindsight_read_page", "hindsight_list_pages"]
+        names = ["long_term_memory_search"]
+        if getattr(self, "_audience", False):
+            names.append("long_term_memory_subject")
+        names.extend(["hindsight_search_pages", "hindsight_read_page", "hindsight_list_pages"])
+        return names
 
     def _tool_retain(self, args: dict) -> str:
         if self._writes_disabled:
@@ -3352,6 +3427,105 @@ class HindsightMemoryProvider(MemoryProvider):
             "\n".join(f"{i}. {_format_memory(r, tz)}" for i, r in enumerate(results, 1))
             or "No relevant memories found."
         )
+
+    def _fetch_observation_tree(self, bank_id: str, *, audience: str | None = None) -> dict:
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        params: list[tuple[str, str]] = []
+        readable = self._recall_audiences(bank_id, self._shared_with if audience is None else audience)
+        if readable:
+            params.append(("tag_groups", json.dumps(readable)))
+        elif self._recall_tags:
+            for tag in self._recall_tags:
+                params.append(("tags", tag))
+            params.append(("tags_match", self._recall_tags_match))
+        query = urllib.parse.urlencode(params)
+        url = f"{self._api_url.rstrip('/')}/v1/default/banks/{urllib.parse.quote(bank_id, safe='')}/observations/tree"
+        if query:
+            url = f"{url}?{query}"
+        request = urllib.request.Request(url)
+        if self._api_key:
+            request.add_header("Authorization", f"Bearer {self._api_key}")
+        try:
+            with urllib.request.urlopen(request, timeout=self._timeout) as resp:
+                return json.load(resp)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return {"folders": [], "files": []}
+            raise
+
+    def _tool_subject(self, args: dict) -> str:
+        subject = str(args.get("subject") or "").strip()
+        try:
+            offset = max(int(args.get("offset") or 0), 0)
+        except (TypeError, ValueError):
+            offset = 0
+        try:
+            limit = min(max(int(args.get("limit") or 40), 1), 100)
+        except (TypeError, ValueError):
+            limit = 40
+
+        tree = self._fetch_observation_tree(self._bank_id)
+        topics: list[dict] = []
+
+        def _walk(node: dict) -> None:
+            for file_entry in node.get("files") or ():
+                if file_entry.get("kind") == "topic":
+                    topics.append(file_entry)
+            for child in node.get("folders") or ():
+                _walk(child)
+
+        _walk(tree)
+        if not topics:
+            return "No subjects in memory yet."
+
+        if not subject:
+            topics.sort(key=lambda t: (-int(t.get("observation_count") or 0), str(t.get("title") or "")))
+            total = len(topics)
+            page = topics[offset : offset + limit]
+            lines = []
+            for topic in page:
+                about = [str(a) for a in (topic.get("about") or ()) if a]
+                count = int(topic.get("observation_count") or len(topic.get("observations") or ()))
+                about_note = f" (about: {', '.join(about[:5])})" if about else ""
+                lines.append(f"- {topic.get('title') or topic.get('path')}: {count} observations{about_note}")
+            if not lines:
+                return f"No more subjects at offset {offset} (total {total})."
+            header = f"Subjects {offset + 1}-{offset + len(lines)} of {total}:"
+            tail = f"\n… {total - offset - len(lines)} more (pass offset={offset + len(lines)})." if offset + len(lines) < total else ""
+            return f"{header}\n" + "\n".join(lines) + tail
+
+        needle = subject.casefold()
+        matched: list[tuple[str, str]] = []
+        seen_text: set[str] = set()
+        for topic in topics:
+            title = str(topic.get("title") or topic.get("path") or "")
+            about = " ".join(str(a) for a in (topic.get("about") or ()))
+            topic_matches = needle in title.casefold() or needle in str(topic.get("path") or "").casefold() or needle in about.casefold()
+            for obs in topic.get("observations") or ():
+                text = str(obs.get("text") or "").strip()
+                if not text:
+                    continue
+                if not topic_matches and needle not in text.casefold():
+                    continue
+                norm = " ".join(text.split())
+                if norm in seen_text:
+                    continue
+                seen_text.add(norm)
+                matched.append((title, text))
+
+        if not matched:
+            return f"No memory observations found for subject '{subject}'."
+        total = len(matched)
+        page = matched[offset : offset + limit]
+        if not page:
+            return f"No more observations for '{subject}' at offset {offset} (total {total})."
+        lines = [f"- [{title}] {text}" for title, text in page]
+        header = f"Observations for '{subject}' ({offset + 1}-{offset + len(lines)} of {total}):"
+        tail = f"\n… {total - offset - len(lines)} more (pass offset={offset + len(lines)})." if offset + len(lines) < total else ""
+        return f"{header}\n" + "\n".join(lines) + tail
 
     def _tool_reflect(self, args: dict) -> str:
         query = args["query"]
@@ -3430,6 +3604,7 @@ class HindsightMemoryProvider(MemoryProvider):
     _TOOL_HANDLERS = {
         "long_term_memory_save": (("content",), _tool_retain, "Failed to store memory"),
         "long_term_memory_search": (("query",), _tool_recall, "Failed to search memory"),
+        "long_term_memory_subject": ((), _tool_subject, "Failed to read memory subjects"),
         "long_term_memory_reflect": (("query",), _tool_reflect, "Failed to reflect"),
         "hindsight_search_pages": (("query",), _tool_search_pages, "Failed to search pages"),
         "hindsight_read_page": (("page_id",), _tool_read_page, "Failed to read page"),
@@ -3462,6 +3637,7 @@ class HindsightMemoryProvider(MemoryProvider):
             (self._turn_said_to_the_agents, self._turn_said_to_the_agents.set(self._buffered_said_to_the_agents)),
             (self._turn_speaker, self._turn_speaker.set(self._buffered_speaker)),
             (self._turn_speaker_groups, self._turn_speaker_groups.set(getattr(self, "_buffered_speaker_groups", self._speaker_groups))),
+            (self._turn_speaker_roster, self._turn_speaker_roster.set(getattr(self, "_buffered_speaker_roster", self._speaker_roster))),
             (self._turn_inside, self._turn_inside.set(getattr(self, "_buffered_inside", self._inside))),
             (self._turn_bank_id, self._turn_bank_id.set(getattr(self, "_buffered_bank_id", self._bank_id))),
             (self._turn_platform, self._turn_platform.set(getattr(self, "_buffered_platform", self._effective_platform or self._platform))),

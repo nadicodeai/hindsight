@@ -4,6 +4,7 @@ import types
 
 from hindsight_hermes.settings import (
     _clears_min_scores,
+    _filter_by_min_scores,
     _normalize_min_scores,
     _normalize_observation_scopes,
     _normalize_string_list,
@@ -81,3 +82,14 @@ def test_clears_min_scores_rejects_a_result_that_does_not_report_the_floored_sta
 def test_clears_min_scores_keeps_a_result_with_no_scores_at_all():
     assert _clears_min_scores(types.SimpleNamespace(scores=None), {"semantic": 0.9})
     assert _clears_min_scores(types.SimpleNamespace(), {"semantic": 0.9})
+
+
+def test_filter_by_min_scores_degrades_safely_when_reranker_fell_back_to_rrf():
+    rrf_results = [_result(semantic=0.7, reranker=None), _result(semantic=0.4, reranker=None)]
+    assert _filter_by_min_scores(rrf_results, {"reranker": 0.25}) == rrf_results
+    assert _filter_by_min_scores(rrf_results, {"reranker": 0.25, "semantic": 0.5}) == [rrf_results[0]]
+
+
+def test_filter_by_min_scores_still_enforces_reranker_floor_when_reranker_ran():
+    reranked = [_result(semantic=0.7, reranker=0.6), _result(semantic=0.8, reranker=0.05)]
+    assert _filter_by_min_scores(reranked, {"reranker": 0.25}) == [reranked[0]]

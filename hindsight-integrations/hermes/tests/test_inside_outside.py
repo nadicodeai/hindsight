@@ -87,8 +87,9 @@ def test_a_saved_turn_says_who_spoke_to_which_agent(provider):
     instance.shutdown()
     item = fake.retains[0]["items"][0]
     assert {"by:Marco Conti", "agent:sofia"} <= set(item["tags"])
-    assert "Marco Conti, who works at FIS Impianti" in item["context"]
+    assert "Internal conversation with Marco Conti" in item["context"]
     assert "not a customer" in item["context"]
+    assert "FIS Impianti" not in item["context"]
     assert [message["content"] for message in json.loads(item["content"])] == [
         "Marco Conti: We ship with BRT on Tuesdays",
         "Sofia: Noted.",
@@ -106,7 +107,8 @@ def test_the_owner_at_the_window_is_named_and_an_outside_sender_is_a_contact(pro
     inside_item = inside_fake.retains[0]["items"][0]
     outside_item = outside_fake.retains[0]["items"][0]
     assert "by:Vadim Comanescu" in inside_item["tags"]
-    assert "Vadim Comanescu, who works at FIS Impianti" in inside_item["context"]
+    assert "Internal conversation with Vadim Comanescu" in inside_item["context"]
+    assert "FIS Impianti" not in inside_item["context"]
     assert outside_fake.retains[0]["bank_id"] == "person-whatsapp-393331234567"
     assert "Paolo Rossi, writing on whatsapp, who does not work at FIS Impianti" in outside_item["context"]
 
@@ -333,7 +335,7 @@ def test_a_deliberate_save_keeps_who_talks_to_whom_and_the_agent_cannot_name_who
     )
     instance.shutdown()
     item = fake.retains[0]["items"][0]
-    assert item["context"].startswith("An internal conversation at FIS Impianti: Vadim Comanescu")
+    assert item["context"].startswith("Internal conversation with Vadim Comanescu")
     assert item["context"].endswith("payment terms")
     assert [tag for tag in item["tags"] if tag.startswith(("by:", "agent:")) or tag == "invoices"] == [
         "invoices",
@@ -894,7 +896,8 @@ def test_speaker_resolver_lets_a_recognized_colleague_on_an_outside_dm_teach_the
     item = fake.retains[0]["items"][0]
     assert {"by:Giulia Bianchi", "audience:teams:dm-1"} <= set(item["tags"])
     assert item["observation_scopes"] == [["audience:teams:dm-1"], ["audience:company"]]
-    assert "Giulia Bianchi (Sales, Leadership), who works at Rossi Srl" in item["context"]
+    assert "Internal conversation with Giulia Bianchi (Sales, Leadership)" in item["context"]
+    assert "Rossi Srl" not in item["context"]
     assert _filters(fake) == [("company", ("audience:company", "audience:teams:dm-1"), "any_strict"), ("public", None, None)]
 
 
@@ -1067,3 +1070,87 @@ def test_bot_turn_delegates_to_speaker_resolver_first_and_resets_when_resolver_r
 
     assert [call["bank_id"] for call in fake.retains] == ["person-whatsapp-client-a", "person-cli-agent-faro"]
     assert [call["bank_id"] for call in fake.recalls] == ["person-whatsapp-client-a", "public"]
+
+
+def test_long_term_memory_subject_lists_filters_paginates_and_sends_audience_tag_groups(provider, monkeypatch):
+    captured = {}
+
+    def fake_fetch(self, bank_id, *, audience=None):
+        captured["bank_id"] = bank_id
+        captured["readable"] = self._recall_audiences(bank_id, self._shared_with if audience is None else audience)
+        return {
+            "path": "",
+            "name": "",
+            "title": "Root",
+            "observation_count": 3,
+            "folders": [],
+            "files": [
+                {
+                    "path": "rossi.md",
+                    "name": "rossi.md",
+                    "kind": "topic",
+                    "title": "Rossi Srl",
+                    "observation_count": 2,
+                    "about": ["Rossi Srl", "CAV0308"],
+                    "observations": [
+                        {"text": "Rossi Srl pays 60 days DFFM."},
+                        {"text": "Rossi Srl pays 60 days DFFM."},
+                        {"text": "Rossi Srl buys CAV0308 cables."},
+                    ],
+                },
+                {
+                    "path": "brt.md",
+                    "name": "brt.md",
+                    "kind": "topic",
+                    "title": "BRT Shipping",
+                    "observation_count": 1,
+                    "about": ["BRT"],
+                    "observations": [{"text": "Shipments leave with BRT on Tuesdays."}],
+                },
+            ],
+        }
+
+    instance, _ = provider({**AUDIENCES}, platform="desktop")
+    monkeypatch.setattr(type(instance), "_fetch_observation_tree", fake_fetch)
+
+    listed = json.loads(instance.handle_tool_call("long_term_memory_subject", {"limit": 1}))["result"]
+    assert "Rossi Srl" in listed and "1 more" in listed
+    assert captured["bank_id"] == "company"
+    assert captured["readable"]
+
+    detail = json.loads(instance.handle_tool_call("long_term_memory_subject", {"subject": "Rossi", "limit": 10}))["result"]
+    assert "Rossi Srl pays 60 days DFFM." in detail
+    assert detail.count("Rossi Srl pays 60 days DFFM.") == 1
+    assert "CAV0308" in detail
+    assert "BRT" not in detail
+
+
+def test_retain_strip_patterns_removes_cron_headers_before_retaining(provider):
+    instance, fake = provider(
+        {**INSIDE, "retain_cron": True, "retain_strip_patterns": [r"^\[Scheduled Task:"]},
+        agent_context="cron",
+    )
+    instance.sync_turn("[Scheduled Task: morning]\nCheck open quotes for Rossi.", "Two quotes open.")
+    instance.shutdown()
+    retained = json.loads(fake.retains[0]["items"][0]["content"])[0]["content"]
+    assert "[Scheduled Task:" not in retained
+    assert "Check open quotes for Rossi." in retained
+
+
+def test_audience_recall_deduplicates_identical_lines_within_one_bank_and_sends_query_timestamp(provider):
+    from conftest import FakeClient
+
+    dupes = [
+        ("BRT ships on Tuesdays.", {"final": 0.9, "reranker": None}),
+        ("BRT ships on Tuesdays.", {"final": 0.8, "reranker": None}),
+    ]
+    instance, fake = provider(
+        {**AUDIENCES, "recall_sync": True, "recall_min_scores": {"reranker": 0.25}},
+        platform="desktop",
+        client=FakeClient(recall_texts=dupes),
+    )
+    block = instance.prefetch("shipping")
+    assert block.count("BRT ships on Tuesdays.") == 1
+    assert fake.recalls[0].get("query_timestamp")
+    assert "Do not call tools" not in block
+    assert "Brain files outrank" in block
