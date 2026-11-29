@@ -932,7 +932,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
         self._speaker = self._session_speaker = self._buffered_speaker = ""
         self._speaker_groups: tuple[str, ...] = ()
-        self._effective_platform = self._effective_chat_type = ""
+        self._effective_platform = self._effective_chat_type = self._effective_chat_id = ""
         self._turn_audience: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_audience_{id(self)}")
         self._turn_said_to_the_agents: contextvars.ContextVar[bool] = contextvars.ContextVar(
             f"hindsight_turn_said_to_the_agents_{id(self)}"
@@ -1999,6 +1999,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._speaker_groups = ()
         self._effective_platform = self._platform
         self._effective_chat_type = self._chat_type
+        self._effective_chat_id = self._chat_id
         if not self._audience:
             self._person, self._inside = "", True
             self._buffered_bank_id = self._bank_id
@@ -2069,6 +2070,7 @@ class HindsightMemoryProvider(MemoryProvider):
         if resolved is None:
             eff_platform = self._platform
             eff_chat_type = self._chat_type
+            eff_chat_id = self._chat_id
             owner = not active_user_id or eff_platform.lower() == OWN_WINDOW
             person = OWNER if owner else f"{eff_platform}-{active_user_id}"
             inside = True if owner else eff_platform.lower() in self._inside_platforms
@@ -2084,6 +2086,11 @@ class HindsightMemoryProvider(MemoryProvider):
                 str(resolved["chat_type"]).strip()
                 if "chat_type" in resolved and resolved["chat_type"] is not None
                 else self._chat_type
+            )
+            eff_chat_id = (
+                str(resolved["chat_id"]).strip()
+                if "chat_id" in resolved and resolved["chat_id"] is not None
+                else self._chat_id
             )
             owner = bool(resolved.get("owner", False))
             inside = bool(resolved.get("inside", owner or eff_platform.lower() in self._inside_platforms))
@@ -2102,6 +2109,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._speaker_groups = groups
         self._effective_platform = eff_platform
         self._effective_chat_type = eff_chat_type
+        self._effective_chat_id = eff_chat_id
         self._bank_id = TEAM_BANK if self._inside else _person_bank(self._person)
         if not initial and self._bank_id != prev_bank:
             self._bank_named = False
@@ -2115,6 +2123,7 @@ class HindsightMemoryProvider(MemoryProvider):
                 platform=eff_platform,
                 person=person,
                 chat_type=eff_chat_type,
+                chat_id=eff_chat_id,
             )
             if self._inside
             else ("", False)
@@ -2127,6 +2136,7 @@ class HindsightMemoryProvider(MemoryProvider):
         platform: str | None = None,
         person: str | None = None,
         chat_type: str | None = None,
+        chat_id: str | None = None,
     ) -> tuple[str, bool]:
         """The conversation's audience, and whether it is said to the agents. ``audience:company``
         when the resolver answers that everyone in the company can read this conversation, else the
@@ -2134,15 +2144,16 @@ class HindsightMemoryProvider(MemoryProvider):
         with the people who were here, and does not call it said to the agents."""
         plat = (platform or self._effective_platform or self._platform).lower()
         ct = self._effective_chat_type if chat_type is None else chat_type
-        own = f"{AUDIENCE}{plat}:{self._chat_id or person or self._user_id}"
+        cid = self._effective_chat_id if chat_id is None else chat_id
+        own = f"{AUDIENCE}{plat}:{cid or person or self._user_id}"
         if plat not in self._inside_platforms:
             return own, ct == "dm"
-        if not resolver or not self._chat_id:
+        if not resolver or not cid:
             return own, ct == "dm"
         try:
             module, _, function = str(resolver).partition(":")
             answers = getattr(importlib.import_module(module), function)
-            said_to = answers(platform=plat, chat_id=self._chat_id, setting=_scoped_setting)
+            said_to = answers(platform=plat, chat_id=cid, setting=_scoped_setting)
         except Exception as exc:
             logger.warning("Memory: the audience of %s could not be read, so it stays its own: %r", own, exc)
             return own, False
@@ -2159,15 +2170,31 @@ class HindsightMemoryProvider(MemoryProvider):
         author_is_bot = bool(kwargs.get("author_is_bot"))
         author_id = str(kwargs.get("author_id") or "").strip()
         author_name = str(kwargs.get("author_name") or "").strip()
-        if self._config.get("speaker_resolver") and not author_is_bot:
+        if self._config.get("speaker_resolver"):
             prev_shared = self._shared_with
-            resolved = self._resolve_speaker(
-                self._config,
-                message=message,
-                author_id=author_id,
-                author_name=author_name,
-                author_is_bot=False,
-            )
+            if author_is_bot:
+                plat = self._platform
+                plat_lower = plat.lower()
+                owner = plat_lower == OWN_WINDOW
+                inside = owner or plat_lower in self._inside_platforms
+                resolved: dict | None = {
+                    "inside": inside,
+                    "owner": owner,
+                    "person": f"{plat}-{author_id or self._chat_id or 'bot'}",
+                    "speaker": _spoken_name(author_name) or "an agent",
+                    "groups": (),
+                    "platform": plat,
+                    "chat_type": self._chat_type,
+                    "chat_id": self._chat_id,
+                }
+            else:
+                resolved = self._resolve_speaker(
+                    self._config,
+                    message=message,
+                    author_id=author_id,
+                    author_name=author_name,
+                    author_is_bot=False,
+                )
             self._apply_resolved_speaker(self._config, resolved, author_id=author_id, author_name=author_name)
             if self._shared_with != prev_shared:
                 logger.info("Memory: %s is now shared with %s", prev_shared, self._shared_with)

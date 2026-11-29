@@ -950,3 +950,83 @@ def test_speaker_resolver_attributes_each_colleague_in_a_multi_speaker_channel(p
     assert "by:Giulia Bianchi" in fake.retains[0]["items"][0]["tags"]
     assert "by:Marco Neri" in fake.retains[1]["items"][0]["tags"]
     assert fake.retains[0]["document_id"] != fake.retains[1]["document_id"]
+
+
+def test_bot_turn_after_an_outsider_in_a_shared_channel_resets_to_company_bank_and_bot_speaker(
+    provider, open_channels, monkeypatch
+):
+    def resolve(**kwargs):
+        if kwargs["user_id"] == "out1":
+            return {"inside": False, "owner": False, "person": "buzz-chat-general", "speaker": "Removed Person"}
+        return {"inside": True, "owner": False, "speaker": "Giulia Bianchi", "groups": ["Sales"]}
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        platform="buzz",
+        user_id="out1",
+        user_name="removed",
+        chat_id="general",
+        chat_type="group",
+    )
+    instance.on_turn_start(1, "hello", author_id="out1", author_name="removed")
+    instance.handle_tool_call("long_term_memory_search", {"query": "client pricing history"})
+    instance.sync_turn("hello", "hi")
+    instance.on_turn_start(2, "status update", author_id="bot1", author_name="Faro", author_is_bot=True)
+    instance.handle_tool_call("long_term_memory_search", {"query": "weekly shipping status"})
+    instance.sync_turn("status update", "noted", turn_author={"id": "bot1", "name": "Faro", "is_bot": True})
+    instance.shutdown()
+
+    assert [call["bank_id"] for call in fake.retains] == ["person-buzz-chat-general", "company"]
+    assert "audience:company" in fake.retains[1]["items"][0]["tags"]
+    assert "by:Removed Person" not in fake.retains[1]["items"][0]["tags"]
+    assert "by:Faro" in fake.retains[1]["items"][0]["tags"]
+    assert [call["bank_id"] for call in fake.recalls] == ["person-buzz-chat-general", "public", "company", "public"]
+
+
+def test_speaker_resolver_chat_id_lets_relayed_turn_match_origin_channel_and_empty_chat_id_stays_conservative(
+    provider, open_channels, monkeypatch
+):
+    def resolve(**kwargs):
+        msg = kwargs.get("message") or ""
+        if "with-chat" in msg:
+            return {
+                "inside": True,
+                "owner": False,
+                "person": "buzz-g1",
+                "speaker": "Giulia Bianchi",
+                "platform": "buzz",
+                "chat_type": "group",
+                "chat_id": "board",
+            }
+        return {
+            "inside": True,
+            "owner": False,
+            "person": "buzz-g1",
+            "speaker": "Giulia Bianchi",
+            "platform": "buzz",
+            "chat_type": "group",
+            "chat_id": "",
+        }
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        platform="cli",
+        chat_id="local-cli-chat",
+    )
+    instance.on_turn_start(1, "with-chat")
+    instance.handle_tool_call("long_term_memory_search", {"query": "quarterly board budget"})
+    instance.on_turn_start(2, "legacy-without-chat")
+    instance.handle_tool_call("long_term_memory_search", {"query": "annual marketing budget"})
+    instance.shutdown()
+
+    company_filters = [
+        tuple(call["tag_groups"][0]["tags"])
+        for call in fake.recalls
+        if call["bank_id"] == "company"
+    ]
+    assert company_filters == [
+        ("audience:company", "audience:buzz:board"),
+        ("audience:company", "audience:buzz:buzz-g1"),
+    ]
