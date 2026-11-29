@@ -1661,6 +1661,20 @@ def _latest_time(*values: "datetime | str | None") -> "datetime | None":
     return max(times) if times else None
 
 
+def _stated_time(
+    mentioned_at: "datetime | str | None",
+    occurred_start: "datetime | str | None" = None,
+    occurred_end: "datetime | str | None" = None,
+) -> "datetime | None":
+    """When a fact or observation was stated.
+
+    Uses ``mentioned_at`` whenever present so a future deadline or scheduled event in
+    ``occurred_start`` / ``occurred_end`` is never mistaken for a statement made after newer
+    conversations. Falls back to ``occurred_*`` only when ``mentioned_at`` is absent.
+    """
+    return _as_dt(mentioned_at) or _latest_time(occurred_start, occurred_end)
+
+
 def _merge_min(a: "datetime | str | None", b: "datetime | str | None") -> "datetime | None":
     """SQL ``LEAST(a, COALESCE(b, a))`` in Python: the earlier of two times, ignoring None."""
     a, b = _as_dt(a), _as_dt(b)
@@ -3851,7 +3865,7 @@ def _build_observations_for_llm(
         for key in ("occurred_start", "occurred_end", "mentioned_at"):
             if shown := _prompt_time(getattr(obs, key), tz):
                 obs_data[key] = shown
-        obs_time = _latest_time(obs.occurred_start, obs.occurred_end, obs.mentioned_at)
+        obs_time = _stated_time(obs.mentioned_at, obs.occurred_start, obs.occurred_end)
         if newest_input_fact and obs_time and obs_time > newest_input_fact:
             obs_data["newer_than_input_facts"] = True
         source_memories = []
@@ -3984,9 +3998,9 @@ async def _consolidate_batch_with_llm(
     if config is None:
         raise ValueError("config is required for _consolidate_batch_with_llm")
     tz = bank_timezone(config)
-    obs_time = {str(o.id): _latest_time(o.occurred_start, o.occurred_end, o.mentioned_at) for o in union_observations}
+    obs_time = {str(o.id): _stated_time(o.mentioned_at, o.occurred_start, o.occurred_end) for o in union_observations}
     fact_time = {
-        str(m["id"]): _latest_time(m.get("occurred_start"), m.get("occurred_end"), m.get("mentioned_at"))
+        str(m["id"]): _stated_time(m.get("mentioned_at"), m.get("occurred_start"), m.get("occurred_end"))
         for m in memories
     }
     # Oldest first, so a later fact reads as the change it is (prompt TIME section).
@@ -4002,10 +4016,7 @@ async def _consolidate_batch_with_llm(
         return alias.get(real, real)
 
     if union_observations:
-        newest_input_fact = _latest_time(
-            *(m.get(key) for m in memories for key in ("occurred_start", "occurred_end", "mentioned_at"))
-        )
-        obs_list = _build_observations_for_llm(union_observations, union_source_facts, newest_input_fact, tz)
+        obs_list = _build_observations_for_llm(union_observations, union_source_facts, newest_fact, tz)
         for o in obs_list:
             o["id"] = _short(str(o["id"]))
         # One observation per line, no indentation: the pool is nearly all of a batch's
