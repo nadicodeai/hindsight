@@ -71,7 +71,8 @@ stats AS (
 )
 SELECT lex.ord AS ord,
        bool_or(lex.lexeme IS NOT NULL) AS has_lexeme,
-       COALESCE(MAX(s.freq), 0)::float8 AS df
+       COALESCE(MAX(s.freq), 0)::float8 AS df,
+       EXISTS(SELECT 1 FROM stats) AS has_stats
 FROM lex
 LEFT JOIN stats s ON s.lexeme = lex.lexeme
 GROUP BY lex.ord
@@ -92,8 +93,9 @@ async def select_selective_bm25_tokens(
 
     The returned tokens keep their original relative order (the OR ``tsquery`` is
     order-insensitive; preserving order keeps traces and logs readable). Falls
-    back to the first ``max_terms`` tokens whenever document-frequency stats
-    cannot be read, so recall is never blocked by a stats problem.
+    back to keeping non-stopword tokens when ``pg_stats`` has no statistics for
+    the table yet (brand-new bank before ``ANALYZE``), and to the first
+    ``max_terms`` tokens on lookup errors so recall is never blocked.
     """
     if max_terms <= 0 or len(tokens) <= max_terms:
         return tokens
@@ -112,6 +114,10 @@ async def select_selective_bm25_tokens(
     scored = [(row["df"], row["ord"]) for row in rows if row["has_lexeme"]]
     if not scored:
         return tokens[:max_terms]
+
+    has_stats = rows[0].get("has_stats", True)
+    if not has_stats:
+        return [tokens[ord_ - 1] for _, ord_ in scored]
 
     scored.sort(key=lambda df_ord: df_ord)
     kept_ords = sorted(ord_ for _, ord_ in scored[:max_terms])
@@ -143,12 +149,13 @@ async def build_bm25_query_text(
     text_search_extension = config.text_search_extension
     max_query_terms = config.bm25_max_query_terms
     bm25_tokens = tokens
+    effective_max_terms: int | None = max_query_terms
     # Native tsvector has no IDF and ranks every `@@` match, so a long OR query over
     # common terms scans and ranks a large fraction of the corpus (the +60s prod
     # timeout). Keep only the most selective terms — lowest document frequency, read
     # for free from pg_stats — which bounds both the match set and the per-row rank
     # cost while preserving the high-signal terms a blunt first-N cap would discard.
-    # PG-native only; best-effort (falls back to first-N when stats are unavailable).
+    # PG-native only; best-effort (keeps non-stopword terms when stats are absent).
     # Opt out via bm25_selective_terms to cap by position instead.
     if (
         text_search_extension == "native"
@@ -165,9 +172,11 @@ async def build_bm25_query_text(
             language=language,
             max_terms=max_query_terms,
         )
+        if len(bm25_tokens) > max_query_terms:
+            effective_max_terms = max(max_query_terms, 16)
     return dialect.prepare_bm25_text(
         bm25_tokens,
         query_text,
         text_search_extension=text_search_extension,
-        max_query_terms=max_query_terms,
+        max_query_terms=effective_max_terms,
     )

@@ -1389,8 +1389,10 @@ def ensure_text_search_extension(
         if missing_index_tables:
             conn.commit()
 
-        # If no mismatches, we're done
+        # If no mismatches, check whether native search_vector language changed
         if not mismatched_tables:
+            if text_search_extension == "native":
+                _ensure_native_search_vector_language(conn, schema_name)
             logger.debug(f"All text search columns/indexes match configured extension: {text_search_extension}")
             return
 
@@ -1506,7 +1508,77 @@ def ensure_text_search_extension(
             _create_text_search_index(conn, schema_name, table_name, text_search_extension, pg_search_tokenizer)
 
         conn.commit()
+        if text_search_extension == "native":
+            _ensure_native_search_vector_language(conn, schema_name)
         logger.info(f"Successfully migrated text search to {text_search_extension}")
+
+
+def _ensure_native_search_vector_language(conn, schema_name: str) -> None:
+    """Rebuild memory_units.search_vector when HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE changes."""
+    from .config import get_config
+    from .engine.db.ops_postgresql import pg_search_vector_expr
+
+    config = get_config()
+    lang = config.text_search_extension_native_language
+    marker = f"native_language:{lang}"
+
+    table_exists = conn.execute(
+        text(
+            """
+            SELECT EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = :schema
+                  AND table_name = 'memory_units'
+                  AND column_name = 'search_vector'
+                  AND udt_name = 'tsvector'
+            )
+            """
+        ),
+        {"schema": schema_name},
+    ).scalar()
+    if not table_exists:
+        return
+
+    current_comment = conn.execute(
+        text(
+            """
+            SELECT col_description(c.oid, a.attnum)
+            FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'search_vector'
+            WHERE n.nspname = :schema AND c.relname = 'memory_units'
+            """
+        ),
+        {"schema": schema_name},
+    ).scalar()
+    if current_comment == marker:
+        return
+
+    has_rows = conn.execute(text(f"SELECT EXISTS (SELECT 1 FROM {schema_name}.memory_units LIMIT 1)")).scalar()
+    if has_rows:
+        sv_expr_fact = pg_search_vector_expr(config)
+        sv_expr_obs = pg_search_vector_expr(config, context_col=None, signals_col=None)
+        if sv_expr_fact and sv_expr_obs:
+            logger.info(
+                f"Rebuilding {schema_name}.memory_units.search_vector for native language '{lang}' "
+                f"(was {current_comment!r})"
+            )
+            conn.execute(
+                text(
+                    f"""
+                    UPDATE {schema_name}.memory_units
+                    SET search_vector = CASE
+                        WHEN fact_type = 'observation' THEN {sv_expr_obs}
+                        ELSE {sv_expr_fact}
+                    END
+                    """
+                )
+            )
+            conn.execute(text(f"ANALYZE {schema_name}.memory_units"))
+
+    escaped_marker = marker.replace("'", "''")
+    conn.execute(text(f"COMMENT ON COLUMN {schema_name}.memory_units.search_vector IS '{escaped_marker}'"))
+    conn.commit()
 
 
 def _migrate_one_schema_pg(

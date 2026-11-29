@@ -1146,7 +1146,7 @@ Wrong:   entities as an array of objects with a "text" key ← never use this fo
 Use an empty array [] only when the fact truly names nothing.
 
 Include: people names, organizations, places, key objects, abstract concepts (career, friendship, etc.)
-Always include "user" when fact is about the user.{examples}"""
+When a speaker or person is named in the transcript or context, use their name rather than generic labels like "user" or "utente"; include "user" only when the speaker has no name.{examples}"""
 
 # Concise mode guidelines
 _CONCISE_GUIDELINES = """══════════════════════════════════════════════════════════════════════════
