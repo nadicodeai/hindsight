@@ -717,6 +717,7 @@ _MANAGEABLE_SETTINGS = {
     "observation_scopes": "HINDSIGHT_RETAIN_OBSERVATION_SCOPES",
     "retain_cron": "HINDSIGHT_RETAIN_CRON",
     "audience_resolver": "HINDSIGHT_AUDIENCE_RESOLVER",
+    "speaker_resolver": "HINDSIGHT_SPEAKER_RESOLVER",
     "recall_cron": "HINDSIGHT_RECALL_CRON",
     "recall_query_strip_patterns": "HINDSIGHT_RECALL_QUERY_STRIP_PATTERNS",
     "recall_max_tokens_mode": "HINDSIGHT_RECALL_MAX_TOKENS_MODE",
@@ -782,6 +783,7 @@ def _env_config() -> dict:
         "agent_name": get_secret("HINDSIGHT_AGENT_NAME", "") or "",
         "retain_cron": (get_secret("HINDSIGHT_RETAIN_CRON", "") or "").strip().lower() in ("1", "true", "yes"),
         "audience_resolver": get_secret("HINDSIGHT_AUDIENCE_RESOLVER", "") or "",
+        "speaker_resolver": get_secret("HINDSIGHT_SPEAKER_RESOLVER", "") or "",
         # local_embedded's server: its LLM, and the Hermes login whose key and address it uses.
         "llm_provider": get_secret("HINDSIGHT_LLM_PROVIDER", "") or "",
         "llm_model": get_secret("HINDSIGHT_LLM_MODEL", "") or "",
@@ -928,9 +930,22 @@ class HindsightMemoryProvider(MemoryProvider):
         # saves the turn.
         self._shared_with = self._buffered_audience = ""
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
+        self._speaker = self._session_speaker = self._buffered_speaker = ""
+        self._speaker_groups: tuple[str, ...] = ()
+        self._effective_platform = self._effective_chat_type = ""
         self._turn_audience: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_audience_{id(self)}")
         self._turn_said_to_the_agents: contextvars.ContextVar[bool] = contextvars.ContextVar(
             f"hindsight_turn_said_to_the_agents_{id(self)}"
+        )
+        self._turn_speaker: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_speaker_{id(self)}")
+        self._turn_speaker_groups: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+            f"hindsight_turn_speaker_groups_{id(self)}"
+        )
+        self._turn_inside: contextvars.ContextVar[bool] = contextvars.ContextVar(f"hindsight_turn_inside_{id(self)}")
+        self._turn_bank_id: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_bank_id_{id(self)}")
+        self._turn_platform: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_platform_{id(self)}")
+        self._turn_chat_type: contextvars.ContextVar[str] = contextvars.ContextVar(
+            f"hindsight_turn_chat_type_{id(self)}"
         )
         self._session_id = self._parent_session_id = self._document_id = ""
         self._status_callback: Optional[Callable[[str], None]] = None
@@ -1750,7 +1765,13 @@ class HindsightMemoryProvider(MemoryProvider):
         of an inside conversation keeps its own document and no turn takes another audience's tag."""
         if not getattr(self, "_audience", False) or not audience:
             return document_id
-        own = f"{document_id}:{audience}"
+        speaker = self._turn_speaker.get(self._speaker)
+        base = (
+            f"{document_id}:{_sanitize_bank_segment(speaker)}"
+            if speaker and self._session_speaker and speaker != self._session_speaker
+            else document_id
+        )
+        own = f"{base}:{audience}"
         return f"{own}:{EVERYONE_INSIDE}" if self._teaches_the_company(audience) else own
 
     # -- lifecycle ---------------------------------------------------------------
@@ -1966,41 +1987,32 @@ class HindsightMemoryProvider(MemoryProvider):
         )
 
     def _apply_audience(self, cfg: dict) -> None:
-        """Inside or outside, from the platform and the sender. Unset ``inside_platforms`` keeps
-        upstream's single bank: the person's bank is the configured one and nothing else is read."""
+        """Inside or outside, from the platform, the sender and any ``speaker_resolver``. Unset
+        ``inside_platforms`` keeps upstream's single bank: the person's bank is the configured one
+        and nothing else is read."""
         self._inside_platforms = _parse_platforms(cfg.get("inside_platforms", ""))
         self._audience = bool(self._inside_platforms)
         self._bank_named = False
         self._shared_with = self._buffered_audience = ""
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
+        self._speaker = self._session_speaker = self._buffered_speaker = ""
+        self._speaker_groups = ()
+        self._effective_platform = self._platform
+        self._effective_chat_type = self._chat_type
         if not self._audience:
             self._person, self._inside = "", True
+            self._buffered_bank_id = self._bank_id
             self._read_banks = [self._bank_id]
             return
-        owner = not self._user_id or self._platform.lower() == OWN_WINDOW
-        if owner:
-            self._person, self._inside = OWNER, True
-        else:
-            self._person = f"{self._platform}-{self._user_id}"
-            self._inside = self._platform.lower() in self._inside_platforms
         self._company = _spoken_name(cfg.get("company_name")) or "the company"
-        self._speaker = (
-            _spoken_name(cfg.get("owner_name")) or "the company's owner"
-            if owner
-            else _spoken_name(self._user_name) or _spoken_name(self._user_id) or "the person"
-        )
         self._agent_name = _spoken_name(cfg.get("agent_name")) or _titled(self._agent_identity) or "the agent"
-        self._bank_id = TEAM_BANK if self._inside else _person_bank(self._person)
-        self._write_bank_ids = [self._bank_id]
-        self._read_banks = [self._bank_id, PUBLIC_BANK]
-        self._shared_with, self._said_to_the_agents = (
-            (OWNERS_OWN, False)
-            if owner
-            else self._conversation_audience(cfg.get("audience_resolver"))
-            if self._inside
-            else ("", False)
-        )
+        resolved = self._resolve_speaker(cfg)
+        self._apply_resolved_speaker(cfg, resolved, initial=True)
+        self._session_speaker = self._speaker
         self._buffered_audience, self._buffered_said_to_the_agents = self._shared_with, self._said_to_the_agents
+        self._buffered_speaker, self._buffered_bank_id = self._speaker, self._bank_id
+        self._buffered_speaker_groups, self._buffered_inside = self._speaker_groups, self._inside
+        self._buffered_platform, self._buffered_chat_type = self._effective_platform, self._effective_chat_type
         logger.info(
             "Memory: person=%s inside=%s reads=%s shared_with=%s",
             self._person,
@@ -2009,29 +2021,166 @@ class HindsightMemoryProvider(MemoryProvider):
             self._shared_with,
         )
 
-    def _conversation_audience(self, resolver: object) -> tuple[str, bool]:
+    def _resolve_speaker(
+        self,
+        cfg: dict,
+        *,
+        message: str = "",
+        author_id: str = "",
+        author_name: str = "",
+        author_is_bot: bool = False,
+    ) -> dict | None:
+        resolver = cfg.get("speaker_resolver")
+        if not resolver:
+            return None
+        try:
+            module, _, function = str(resolver).partition(":")
+            answers = getattr(importlib.import_module(module), function)
+            found = answers(
+                platform=self._platform,
+                user_id=author_id or self._user_id,
+                user_name=author_name or (self._user_name if not author_id or author_id == self._user_id else ""),
+                chat_id=self._chat_id,
+                chat_type=self._chat_type,
+                session_id=self._session_id,
+                parent_session_id=self._parent_session_id,
+                agent_context=self._agent_context,
+                message=message,
+                author_is_bot=author_is_bot,
+                setting=_scoped_setting,
+            )
+            return found if isinstance(found, dict) else None
+        except Exception as exc:
+            logger.warning("Memory: speaker_resolver failed, falling back to platform rules: %r", exc)
+            return None
+
+    def _apply_resolved_speaker(
+        self,
+        cfg: dict,
+        resolved: dict | None,
+        *,
+        initial: bool = False,
+        author_id: str = "",
+        author_name: str = "",
+    ) -> None:
+        prev_bank = self._bank_id
+        active_user_id = author_id or self._user_id
+        active_user_name = author_name or (self._user_name if not author_id or author_id == self._user_id else "")
+        if resolved is None:
+            eff_platform = self._platform
+            eff_chat_type = self._chat_type
+            owner = not active_user_id or eff_platform.lower() == OWN_WINDOW
+            person = OWNER if owner else f"{eff_platform}-{active_user_id}"
+            inside = True if owner else eff_platform.lower() in self._inside_platforms
+            speaker = (
+                _spoken_name(cfg.get("owner_name")) or "the company's owner"
+                if owner
+                else _spoken_name(active_user_name) or _spoken_name(active_user_id) or "the person"
+            )
+            groups: tuple[str, ...] = ()
+        else:
+            eff_platform = str(resolved.get("platform") or self._platform).strip() or self._platform
+            eff_chat_type = (
+                str(resolved["chat_type"]).strip()
+                if "chat_type" in resolved and resolved["chat_type"] is not None
+                else self._chat_type
+            )
+            owner = bool(resolved.get("owner", False))
+            inside = bool(resolved.get("inside", owner or eff_platform.lower() in self._inside_platforms))
+            raw_person = str(resolved.get("person") or "").strip()
+            person = raw_person or (OWNER if owner else f"{eff_platform}-{active_user_id}")
+            raw_speaker = _spoken_name(resolved.get("speaker"))
+            speaker = raw_speaker or (
+                _spoken_name(cfg.get("owner_name")) or "the company's owner"
+                if owner
+                else _spoken_name(active_user_name) or _spoken_name(active_user_id) or "the person"
+            )
+            groups = tuple(g for item in (resolved.get("groups") or ()) if (g := _spoken_name(item)))
+        self._person = person
+        self._inside = inside
+        self._speaker = speaker
+        self._speaker_groups = groups
+        self._effective_platform = eff_platform
+        self._effective_chat_type = eff_chat_type
+        self._bank_id = TEAM_BANK if self._inside else _person_bank(self._person)
+        if not initial and self._bank_id != prev_bank:
+            self._bank_named = False
+        self._write_bank_ids = [self._bank_id]
+        self._read_banks = [self._bank_id, PUBLIC_BANK]
+        self._shared_with, self._said_to_the_agents = (
+            (OWNERS_OWN, False)
+            if owner
+            else self._conversation_audience(
+                cfg.get("audience_resolver"),
+                platform=eff_platform,
+                person=person,
+                chat_type=eff_chat_type,
+            )
+            if self._inside
+            else ("", False)
+        )
+
+    def _conversation_audience(
+        self,
+        resolver: object,
+        *,
+        platform: str | None = None,
+        person: str | None = None,
+        chat_type: str | None = None,
+    ) -> tuple[str, bool]:
         """The conversation's audience, and whether it is said to the agents. ``audience:company``
         when the resolver answers that everyone in the company can read this conversation, else the
         conversation's own audience: a resolver missing, failing or unsure keeps what is said here
         with the people who were here, and does not call it said to the agents."""
-        own = f"{AUDIENCE}{self._platform.lower()}:{self._chat_id or self._user_id}"
+        plat = (platform or self._effective_platform or self._platform).lower()
+        ct = self._effective_chat_type if chat_type is None else chat_type
+        own = f"{AUDIENCE}{plat}:{self._chat_id or person or self._user_id}"
+        if plat not in self._inside_platforms:
+            return own, ct == "dm"
         if not resolver or not self._chat_id:
-            return own, False
+            return own, ct == "dm"
         try:
             module, _, function = str(resolver).partition(":")
             answers = getattr(importlib.import_module(module), function)
-            said_to = answers(platform=self._platform, chat_id=self._chat_id, setting=_scoped_setting)
+            said_to = answers(platform=plat, chat_id=self._chat_id, setting=_scoped_setting)
         except Exception as exc:
             logger.warning("Memory: the audience of %s could not be read, so it stays its own: %r", own, exc)
             return own, False
         return (EVERYONE_INSIDE if said_to == SAID_TO_EVERYONE else own), said_to == SAID_TO_THE_AGENTS
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
-        """A member can open or close a channel, or bring a colleague into a chat kept with the
-        agents, while the session lasts. So the audience is read again on every turn and bound to
-        the turn with whether it is said to the agents: the memory manager saves a turn on its
-        background worker, possibly after the next turn started, under the context the turn ran in."""
-        if not getattr(self, "_audience", False) or self._shared_with in ("", OWNERS_OWN):
+        """A member can open or close a channel, bring a colleague into a chat kept with the
+        agents, or a different colleague can speak, while the session lasts. So speaker and
+        audience are read again on every turn and bound to the turn: the memory manager saves a
+        turn on its background worker, possibly after the next turn started, under the context
+        the turn ran in."""
+        if not getattr(self, "_audience", False):
+            return
+        author_is_bot = bool(kwargs.get("author_is_bot"))
+        author_id = str(kwargs.get("author_id") or "").strip()
+        author_name = str(kwargs.get("author_name") or "").strip()
+        if self._config.get("speaker_resolver") and not author_is_bot:
+            prev_shared = self._shared_with
+            resolved = self._resolve_speaker(
+                self._config,
+                message=message,
+                author_id=author_id,
+                author_name=author_name,
+                author_is_bot=False,
+            )
+            self._apply_resolved_speaker(self._config, resolved, author_id=author_id, author_name=author_name)
+            if self._shared_with != prev_shared:
+                logger.info("Memory: %s is now shared with %s", prev_shared, self._shared_with)
+            self._turn_audience.set(self._shared_with)
+            self._turn_said_to_the_agents.set(self._said_to_the_agents)
+            self._turn_speaker.set(self._speaker)
+            self._turn_speaker_groups.set(self._speaker_groups)
+            self._turn_inside.set(self._inside)
+            self._turn_bank_id.set(self._bank_id)
+            self._turn_platform.set(self._effective_platform)
+            self._turn_chat_type.set(self._effective_chat_type)
+            return
+        if self._shared_with in ("", OWNERS_OWN):
             return
         now, self._said_to_the_agents = self._conversation_audience(self._config.get("audience_resolver"))
         self._turn_audience.set(now)
@@ -2057,7 +2206,8 @@ class HindsightMemoryProvider(MemoryProvider):
         return [[audience], [EVERYONE_INSIDE]] if self._teaches_the_company(audience) else [[audience]]
 
     def _teaches_the_company(self, audience: str) -> bool:
-        said_to_the_agents = self._chat_type == "dm" or self._turn_said_to_the_agents.get(self._said_to_the_agents)
+        chat_type = self._turn_chat_type.get(self._effective_chat_type or self._chat_type)
+        said_to_the_agents = chat_type == "dm" or self._turn_said_to_the_agents.get(self._said_to_the_agents)
         return audience == OWNERS_OWN or (audience not in ("", EVERYONE_INSIDE) and said_to_the_agents)
 
     def _bank_label(self, bank: str) -> str:
@@ -2065,11 +2215,12 @@ class HindsightMemoryProvider(MemoryProvider):
 
     def _name_outside_bank(self) -> None:
         """An outside person's bank carries their display name, so inside people can find it."""
-        if not getattr(self, "_audience", False) or self._bank_named or self._inside or not self._user_name:
+        name = self._user_name or (self._speaker if self._speaker not in ("", "the person") else "")
+        if not getattr(self, "_audience", False) or self._bank_named or self._inside or not name:
             return
         self._bank_named = True
         with contextlib.suppress(Exception):
-            self._run_hindsight_operation(lambda c: c.acreate_bank(self._bank_id, name=self._user_name))
+            self._run_hindsight_operation(lambda c: c.acreate_bank(self._bank_id, name=name))
 
     def _outside_banks_named(self, name: str) -> list:
         """Outside people's banks whose display name contains *name*."""
@@ -2696,7 +2847,8 @@ class HindsightMemoryProvider(MemoryProvider):
         ``inside_platforms`` set, the speaker and the agent are named in place of the prefixes."""
         now = _event_timestamp()  # one turn -> every message shares the event timestamp
         named = getattr(self, "_audience", False)
-        user_prefix = self._speaker if named else self._retain_user_prefix
+        speaker = self._turn_speaker.get(self._speaker)
+        user_prefix = speaker if named else self._retain_user_prefix
         assistant_prefix = self._agent_name if named else self._retain_assistant_prefix
         user_role, user_label = ("user", user_prefix) if bot_label is None else (_ANOTHER_AGENT, bot_label)
         messages = [{"role": user_role, "content": f"{user_label}: {user_content}", "timestamp": now}]
@@ -2707,14 +2859,19 @@ class HindsightMemoryProvider(MemoryProvider):
 
     def _audience_context(self) -> str:
         """Who is talking to whom, so extraction never mistakes a colleague for a customer."""
-        if self._inside:
+        inside = self._turn_inside.get(self._inside)
+        speaker = self._turn_speaker.get(self._speaker)
+        if inside:
+            groups = self._turn_speaker_groups.get(self._speaker_groups)
+            who = f"{speaker} ({', '.join(groups)})" if groups else speaker
             return (
-                f"An internal conversation at {self._company}: {self._speaker}, who works at {self._company}, talks "
-                f"with {self._agent_name}, one of {self._company}'s AI agents. {self._speaker} is one of the "
+                f"An internal conversation at {self._company}: {who}, who works at {self._company}, talks "
+                f"with {self._agent_name}, one of {self._company}'s AI agents. {speaker} is one of the "
                 "company's own people, not a customer or a supplier."
             )
+        platform = self._turn_platform.get(self._effective_platform or self._platform)
         return (
-            f"A conversation between {self._speaker}, writing on {self._platform}, who does not work at "
+            f"A conversation between {speaker}, writing on {platform}, who does not work at "
             f"{self._company} (a customer, a supplier or another contact), and {self._agent_name}, one of "
             f"{self._company}'s AI agents."
         )
@@ -2722,8 +2879,9 @@ class HindsightMemoryProvider(MemoryProvider):
     def _audience_tags(self, audience: str) -> List[str]:
         if not getattr(self, "_audience", False):
             return []
+        speaker = self._turn_speaker.get(self._speaker)
         return [
-            f"by:{self._speaker}",
+            f"by:{speaker}",
             *([f"agent:{self._agent_identity}"] if self._agent_identity else []),
             *([audience] if audience else []),
         ]
@@ -2828,7 +2986,7 @@ class HindsightMemoryProvider(MemoryProvider):
         parent = self._parent_session_id if self._parent_session_id != self._session_id else ""
         lineage = (("session", self._session_id), ("parent", parent))
         tags = [f"{kind}:{sid}" for kind, sid in lineage if sid] or None
-        bank_ids = list(self._write_bank_ids)
+        bank_ids = [self._turn_bank_id.get(self._bank_id)] if getattr(self, "_audience", False) else list(self._write_bank_ids)
         retain_context = self._audience_context() if getattr(self, "_audience", False) else self._retain_context
         return _PendingRetain(
             item=self._build_retain_kwargs(
@@ -2930,14 +3088,31 @@ class HindsightMemoryProvider(MemoryProvider):
 
         audience = self._turn_audience.get(self._shared_with)
         said_to_the_agents = self._turn_said_to_the_agents.get(self._said_to_the_agents)
-        if (audience, said_to_the_agents) != (self._buffered_audience, self._buffered_said_to_the_agents):
-            # Turns said under another audience, or said to the agents when these are not, leave
+        speaker = self._turn_speaker.get(self._speaker)
+        bank_id = self._turn_bank_id.get(self._bank_id)
+        if getattr(self, "_audience", False) and (
+            audience,
+            said_to_the_agents,
+            speaker,
+            bank_id,
+        ) != (
+            self._buffered_audience,
+            self._buffered_said_to_the_agents,
+            self._buffered_speaker,
+            self._buffered_bank_id,
+        ):
+            # Turns said under another audience, speaker, bank or summary rule leave
             # first, under their own tag and summaries, in their own document.
             self._flush_buffered_turns("flush-on-audience")
             self._session_turns = []
             self._last_retained_turn_count = 0
             self._document_id = _mint_document_id(self._session_id)
             self._buffered_audience, self._buffered_said_to_the_agents = audience, said_to_the_agents
+            self._buffered_speaker, self._buffered_bank_id = speaker, bank_id
+            self._buffered_speaker_groups = self._turn_speaker_groups.get(self._speaker_groups)
+            self._buffered_inside = self._turn_inside.get(self._inside)
+            self._buffered_platform = self._turn_platform.get(self._effective_platform or self._platform)
+            self._buffered_chat_type = self._turn_chat_type.get(self._effective_chat_type or self._chat_type)
         self._session_turns.append(
             json.dumps(
                 self._build_turn_messages(
@@ -3257,7 +3432,15 @@ class HindsightMemoryProvider(MemoryProvider):
         if not self._session_turns or self._shutting_down.is_set():
             return
         audience = self._buffered_audience
-        as_they_were_said = self._turn_said_to_the_agents.set(self._buffered_said_to_the_agents)
+        tokens = [
+            (self._turn_said_to_the_agents, self._turn_said_to_the_agents.set(self._buffered_said_to_the_agents)),
+            (self._turn_speaker, self._turn_speaker.set(self._buffered_speaker)),
+            (self._turn_speaker_groups, self._turn_speaker_groups.set(getattr(self, "_buffered_speaker_groups", self._speaker_groups))),
+            (self._turn_inside, self._turn_inside.set(getattr(self, "_buffered_inside", self._inside))),
+            (self._turn_bank_id, self._turn_bank_id.set(getattr(self, "_buffered_bank_id", self._bank_id))),
+            (self._turn_platform, self._turn_platform.set(getattr(self, "_buffered_platform", self._effective_platform or self._platform))),
+            (self._turn_chat_type, self._turn_chat_type.set(getattr(self, "_buffered_chat_type", self._effective_chat_type or self._chat_type))),
+        ]
         try:
             document_id, update_mode = self._resolve_retain_target(self._document_id, audience)
             job = self._make_turn_retain_job(
@@ -3269,7 +3452,8 @@ class HindsightMemoryProvider(MemoryProvider):
                 track_ops=False,
             )
         finally:
-            self._turn_said_to_the_agents.reset(as_they_were_said)
+            for var, token in reversed(tokens):
+                var.reset(token)
         # Same writer queue as sync_turn: FIFO behind queued retains, no two threads
         # racing aretain_batch on one document, shutdown drain intact, and a failed flush
         # resent like any other retain.

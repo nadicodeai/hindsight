@@ -864,3 +864,89 @@ def test_a_tag_the_model_passes_cannot_say_who_may_read_a_memory_once_trimmed(pr
     tags = fake.retains[0]["items"][0]["tags"]
     assert "audience:company" not in tags and "by:Owner" not in tags
     assert {"client", "audience:buzz:sales", "by:Marco"} <= set(tags)
+
+
+def test_speaker_resolver_lets_a_recognized_colleague_on_an_outside_dm_teach_the_company_with_canonical_name_and_groups(
+    provider, monkeypatch
+):
+    def resolve(**kwargs):
+        return {
+            "inside": True,
+            "owner": False,
+            "speaker": "Giulia Bianchi",
+            "groups": ["Sales", "Leadership"],
+        }
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks", "company_name": "Rossi Srl"},
+        platform="teams",
+        user_id="entra-giulia",
+        user_name="giulia.b",
+        chat_id="dm-1",
+        chat_type="dm",
+    )
+    instance.prefetch("discounts")
+    instance.sync_turn("Rossi Srl gets 5% off", "Noted.")
+    instance.shutdown()
+
+    assert [call["bank_id"] for call in fake.retains] == ["company"]
+    item = fake.retains[0]["items"][0]
+    assert {"by:Giulia Bianchi", "audience:teams:dm-1"} <= set(item["tags"])
+    assert item["observation_scopes"] == [["audience:teams:dm-1"], ["audience:company"]]
+    assert "Giulia Bianchi (Sales, Leadership), who works at Rossi Srl" in item["context"]
+    assert _filters(fake) == [("company", ("audience:company", "audience:teams:dm-1"), "any_strict"), ("public", None, None)]
+
+
+def test_speaker_resolver_keeps_an_outsider_or_relayed_outside_turn_out_of_company_memory(provider, monkeypatch):
+    def resolve(**kwargs):
+        if "[request ext]" in (kwargs.get("message") or ""):
+            return {
+                "inside": False,
+                "owner": False,
+                "person": "whatsapp-39333",
+                "speaker": "Cliente Rossi",
+                "platform": "whatsapp",
+                "chat_type": "dm",
+            }
+        return None
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        platform="cli",
+    )
+    instance.on_turn_start(1, "Check order 44 [request ext]")
+    instance.prefetch("Check order 44")
+    instance.sync_turn("Check order 44 [request ext]", "Checking.")
+    instance.shutdown()
+
+    assert [call["bank_id"] for call in fake.retains] == ["person-whatsapp-39333"]
+    assert [call["bank_id"] for call in fake.recalls] == ["person-whatsapp-39333", "public"]
+
+
+def test_speaker_resolver_attributes_each_colleague_in_a_multi_speaker_channel(provider, open_channels, monkeypatch):
+    names = {"g1": ("Giulia Bianchi", ["Sales"]), "m2": ("Marco Neri", ["Operations"])}
+
+    def resolve(**kwargs):
+        name, groups = names[kwargs["user_id"]]
+        return {"inside": True, "owner": False, "speaker": name, "groups": groups}
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        platform="buzz",
+        user_id="g1",
+        user_name="giulia",
+        chat_id="general",
+        chat_type="group",
+    )
+    instance.on_turn_start(1, "We ship on Tuesday", author_id="g1", author_name="giulia")
+    instance.sync_turn("We ship on Tuesday", "Noted.")
+    instance.on_turn_start(2, "Warehouse closes at 17", author_id="m2", author_name="marco")
+    instance.sync_turn("Warehouse closes at 17", "Noted.")
+    instance.shutdown()
+
+    assert "by:Giulia Bianchi" in fake.retains[0]["items"][0]["tags"]
+    assert "by:Marco Neri" in fake.retains[1]["items"][0]["tags"]
+    assert fake.retains[0]["document_id"] != fake.retains[1]["document_id"]
