@@ -2172,12 +2172,19 @@ class HindsightMemoryProvider(MemoryProvider):
         author_name = str(kwargs.get("author_name") or "").strip()
         if self._config.get("speaker_resolver"):
             prev_shared = self._shared_with
-            if author_is_bot:
+            resolved = self._resolve_speaker(
+                self._config,
+                message=message,
+                author_id=author_id,
+                author_name=author_name,
+                author_is_bot=author_is_bot,
+            )
+            if author_is_bot and resolved is None:
                 plat = self._platform
                 plat_lower = plat.lower()
                 owner = plat_lower == OWN_WINDOW
                 inside = owner or plat_lower in self._inside_platforms
-                resolved: dict | None = {
+                resolved = {
                     "inside": inside,
                     "owner": owner,
                     "person": f"{plat}-{author_id or self._chat_id or 'bot'}",
@@ -2187,14 +2194,6 @@ class HindsightMemoryProvider(MemoryProvider):
                     "chat_type": self._chat_type,
                     "chat_id": self._chat_id,
                 }
-            else:
-                resolved = self._resolve_speaker(
-                    self._config,
-                    message=message,
-                    author_id=author_id,
-                    author_name=author_name,
-                    author_is_bot=False,
-                )
             self._apply_resolved_speaker(self._config, resolved, author_id=author_id, author_name=author_name)
             if self._shared_with != prev_shared:
                 logger.info("Memory: %s is now shared with %s", prev_shared, self._shared_with)

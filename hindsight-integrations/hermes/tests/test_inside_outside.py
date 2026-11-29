@@ -956,6 +956,8 @@ def test_bot_turn_after_an_outsider_in_a_shared_channel_resets_to_company_bank_a
     provider, open_channels, monkeypatch
 ):
     def resolve(**kwargs):
+        if kwargs.get("author_is_bot"):
+            return None
         if kwargs["user_id"] == "out1":
             return {"inside": False, "owner": False, "person": "buzz-chat-general", "speaker": "Removed Person"}
         return {"inside": True, "owner": False, "speaker": "Giulia Bianchi", "groups": ["Sales"]}
@@ -1030,3 +1032,38 @@ def test_speaker_resolver_chat_id_lets_relayed_turn_match_origin_channel_and_emp
         ("audience:company", "audience:buzz:board"),
         ("audience:company", "audience:buzz:buzz-g1"),
     ]
+
+
+def test_bot_turn_delegates_to_speaker_resolver_first_and_resets_when_resolver_returns_none(
+    provider, open_channels, monkeypatch
+):
+    def resolve(**kwargs):
+        msg = kwargs.get("message") or ""
+        if "relayed-for-client" in msg:
+            return {
+                "inside": False,
+                "owner": False,
+                "person": "whatsapp-client-a",
+                "platform": "whatsapp",
+                "chat_type": "dm",
+                "chat_id": "wa-a",
+            }
+        if kwargs.get("author_is_bot"):
+            return None
+        return {"inside": False, "owner": False, "person": "buzz-chat-general"}
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        platform="cli",
+        chat_id="bot-chat",
+    )
+    instance.on_turn_start(1, "relayed-for-client", author_id="agent-faro", author_name="Faro", author_is_bot=True)
+    instance.handle_tool_call("long_term_memory_search", {"query": "client a order status"})
+    instance.sync_turn("relayed-for-client", "answered")
+    instance.on_turn_start(2, "plain bot note", author_id="agent-faro", author_name="Faro", author_is_bot=True)
+    instance.sync_turn("plain bot note", "noted")
+    instance.shutdown()
+
+    assert [call["bank_id"] for call in fake.retains] == ["person-whatsapp-client-a", "person-cli-agent-faro"]
+    assert [call["bank_id"] for call in fake.recalls] == ["person-whatsapp-client-a", "public"]
