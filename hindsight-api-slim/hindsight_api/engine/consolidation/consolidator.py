@@ -990,6 +990,7 @@ class _FactBatchResponse(BaseModel):
         earlier_states: dict[str, str],
         stated_after: Callable[[str, str], bool],
         marked: Callable[[str, str], bool],
+        earlier_state_notes: bool = True,
     ) -> _ConsolidationBatchResponse:
         """The writes this answer stands for.
 
@@ -1003,7 +1004,11 @@ class _FactBatchResponse(BaseModel):
         the whole observation. An unmarked change was written as if the fact were newer: the
         observation keeps its text and only cites the fact. ``earlier_states`` holds the batch's
         facts as such notes (their date and sentence, no words of ours: the observation keeps its
-        own language), in the order they were listed.
+        own language), in the order they were listed. Without ``earlier_state_notes`` a marked
+        change writes no note: the observation keeps its text and cites the fact, which still
+        creates nothing. A scope with a mission of its own asks for that (see
+        :func:`_config_for_scope`): the note is the fact's own sentence, which no model rewrote
+        under that mission, so it would carry what the mission leaves out.
         """
         fact_ids = list(earlier_states)
         notes: dict[str, list[str]] = {}
@@ -1059,9 +1064,12 @@ class _FactBatchResponse(BaseModel):
                     text = base
                 elif later:
                     history = True
-                    notes.setdefault(oid, []).append(f"({earlier_states[f.fact_id]})")
-                    head = heads.setdefault(oid, base)
-                    text = _with_earlier_states(head, notes[oid])
+                    if earlier_state_notes:
+                        notes.setdefault(oid, []).append(f"({earlier_states[f.fact_id]})")
+                        head = heads.setdefault(oid, base)
+                        text = _with_earlier_states(head, notes[oid])
+                    else:
+                        text = base
                 elif not change.text.strip():
                     text = base
                 else:
@@ -1457,11 +1465,16 @@ def _config_for_scope(config: Any, fact_tags: list[str]) -> Any:
 
     Safe because each resolved scope gets its own LLM call — see the pass loop's
     ``obs_tags_override`` — so one scope's settings never reach another's call.
+
+    ``own_observations_mission`` says the scope's mission is its strategy's own, not the
+    bank's: such a scope takes no earlier-state note, which is a fact's own sentence and
+    not the model's words under that mission (see ``_FactBatchResponse.to_actions``).
     """
     if config is None:
         return None
     scoped = copy.copy(config)
     strategy = _strategy_for_scope(config, fact_tags)
+    scoped.own_observations_mission = strategy is not None and strategy.observations_mission is not None
     if strategy is not None:
         for name in (
             "observations_mission",
@@ -4119,8 +4132,11 @@ async def _consolidate_batch_with_llm(
                 },
                 lambda fid, oid: bool((ft := fact_time.get(fid)) and (ot := obs_time.get(oid)) and ot > ft),
                 # What the prompt marked: a fact's closest observations, and those newer than every fact.
-                lambda fid, oid: oid in (closest or {}).get(fid, ())
-                or bool(newest_fact and (ot := obs_time.get(oid)) and ot > newest_fact),
+                lambda fid, oid: (
+                    oid in (closest or {}).get(fid, ())
+                    or bool(newest_fact and (ot := obs_time.get(oid)) and ot > newest_fact)
+                ),
+                earlier_state_notes=not getattr(config, "own_observations_mission", False),
             )
             creates = response.creates
             # The answer's schema carries no cap on new observations: enforce the scope's here.
