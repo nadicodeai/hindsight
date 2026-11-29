@@ -17081,7 +17081,7 @@ class MemoryEngine(MemoryEngineInterface):
         # Cache by the bank's last write once banks are large.
         """
         from .memories import get_memories
-        from .observation_tree import TreeObservation, build_observation_tree
+        from .observation_tree import TreeObservation, build_observation_tree, visible_tree_entities
 
         await self._authenticate_tenant(request_context)
         tag_scope = await self._authorize_bank_read(bank_id, BankReadOperation.LIST_MEMORY_UNITS, request_context)
@@ -17122,12 +17122,17 @@ class MemoryEngine(MemoryEngineInterface):
                 entity_map = await store.entity_map_for_units(
                     conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=[u.unit_id for u in units]
                 )
+        filtered_scope = bool(tags or tag_groups)
         observations = [
             TreeObservation(
                 id=u.unit_id,
                 text=u.text,
                 proof_count=u.proof_count or 1,
-                entities=[e["canonical_name"] for e in entity_map.get(u.unit_id, [])],
+                entities=visible_tree_entities(
+                    u.text,
+                    [e["canonical_name"] for e in entity_map.get(u.unit_id, [])],
+                    filtered=filtered_scope,
+                ),
                 occurred_start=u.occurred_start,
                 occurred_end=u.occurred_end,
                 mentioned_at=u.mentioned_at,

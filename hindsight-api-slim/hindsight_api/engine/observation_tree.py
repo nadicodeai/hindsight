@@ -187,6 +187,19 @@ class _BankFeatures:
     obs_cols: list[list[int]]
 
 
+def visible_tree_entities(text: str, names: list[str], *, filtered: bool) -> list[str]:
+    """Return entity names safe to expose on an observation in the tree.
+
+    When a tag or audience filter narrows the tree, observations inherit entity links
+    from their source memories (which may belong to a narrower, private audience).
+    Drop any entity whose canonical name does not appear in the observation's own
+    redacted text so omitted private names never surface as topic titles or ``about`` labels.
+    """
+    if not filtered or not names:
+        return names
+    return [name for name in names if name and re.search(rf"(?<!\w){re.escape(name)}(?!\w)", text, re.IGNORECASE)]
+
+
 def _build_features(observations: list[TreeObservation]) -> _BankFeatures:
     n = len(observations)
     per_obs = [sorted({e for e in o.entities if _useful(e)}) for o in observations]
