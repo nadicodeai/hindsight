@@ -13,7 +13,7 @@ from conftest import FakeClient
 
 INSIDE = {"inside_platforms": "buzz"}
 AUDIENCES = {**INSIDE, "audience_resolver": "company_audiences:said_to"}
-SAID_TO = {"general": "everyone", "lavoro-luca": "the agents"}
+SAID_TO = {"general": "everyone", "dm-luca": "the agents", "lavoro-luca": "the agents"}
 
 
 @pytest.fixture
@@ -1154,3 +1154,125 @@ def test_audience_recall_deduplicates_identical_lines_within_one_bank_and_sends_
     assert fake.recalls[0].get("query_timestamp")
     assert "Do not call tools" not in block
     assert "Brain files outrank" in block
+
+
+def test_person_scoped_window_alveare_and_channel_share_one_audience_and_adopted_ids(
+    provider, open_channels, monkeypatch
+):
+    def resolve(**kwargs):
+        plat = kwargs["platform"]
+        return {
+            "inside": True,
+            "owner": plat == "desktop",
+            "speaker": "Giulia Bianchi",
+            "person_id": "p-giulia",
+            "earlier_person_ids": ("here-giulia-1",),
+        }
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    cfg = {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"}
+
+    window, fake_window = provider(cfg, platform="desktop", user_id="uid:1000")
+    window.sync_turn("Window quote 12k", "Noted.")
+    window.handle_tool_call("long_term_memory_search", {"query": "quote"})
+    saved_public = json.loads(window.handle_tool_call("long_term_memory_save", {"content": "Office hours 9-18", "for": "public"}))["result"]
+    window_prompt = window.system_prompt_block()
+    window.shutdown()
+
+    assert _tags(fake_window)[:1] == [{"audience:person:p-giulia"}]
+    assert _scopes(fake_window)[:1] == [[["audience:person:p-giulia"], ["audience:company"]]]
+    assert _filters(fake_window) == [
+        ("company", ("audience:company", "audience:person:p-giulia", "audience:person:here-giulia-1", "audience:installation"), "any_strict"),
+        ("public", None, None),
+    ]
+    assert "Saved in" in saved_public
+    assert "What you can use from memory" in window_prompt
+    assert "their own chats" in window_prompt
+
+    dm, fake_dm = provider(cfg, platform="buzz", user_id="pub-g", chat_id="dm-luca", chat_type="dm")
+    dm.sync_turn("DM follow-up", "Noted.")
+    dm.handle_tool_call("long_term_memory_search", {"query": "quote"})
+    dm.shutdown()
+    assert _tags(fake_dm) == [{"audience:person:p-giulia"}]
+    assert _scopes(fake_dm) == [[["audience:person:p-giulia"], ["audience:company"]]]
+    assert _filters(fake_dm) == [
+        ("company", ("audience:company", "audience:person:p-giulia", "audience:person:here-giulia-1"), "any_strict"),
+        ("public", None, None),
+    ]
+
+    solo, fake_solo = provider(cfg, platform="buzz", user_id="pub-g", chat_id="lavoro-luca", chat_type="group")
+    solo.sync_turn("Solo note", "Noted.")
+    solo.handle_tool_call("long_term_memory_search", {"query": "quote"})
+    solo.shutdown()
+    assert _tags(fake_solo) == [{"audience:person:p-giulia"}]
+    assert _scopes(fake_solo) == [[["audience:person:p-giulia"], ["audience:company"]]]
+    assert _filters(fake_solo) == [
+        ("company", ("audience:company", "audience:person:p-giulia", "audience:person:here-giulia-1"), "any_strict"),
+        ("public", None, None),
+    ]
+
+    wa, fake_wa = provider(cfg, platform="whatsapp", user_id="39333", chat_id="wa-1", chat_type="dm")
+    wa.sync_turn("WhatsApp follow-up", "Noted.")
+    wa.handle_tool_call("long_term_memory_search", {"query": "quote"})
+    wa.shutdown()
+    assert _tags(fake_wa) == [{"audience:person:p-giulia"}]
+    assert _scopes(fake_wa) == [[["audience:person:p-giulia"], ["audience:company"]]]
+    assert _filters(fake_wa) == [
+        ("company", ("audience:company", "audience:person:p-giulia", "audience:person:here-giulia-1"), "any_strict"),
+        ("public", None, None),
+    ]
+
+
+def test_group_dm_or_solo_joined_by_colleague_stays_room_scoped_and_does_not_teach_company(
+    provider, monkeypatch
+):
+    state = {"said_to": "the agents"}
+
+    def said_to(platform, chat_id, setting):
+        return state["said_to"]
+
+    def resolve(**kwargs):
+        return {"inside": True, "owner": False, "speaker": "Giulia Bianchi", "person_id": "p-giulia"}
+
+    monkeypatch.setitem(sys.modules, "company_audiences", types.SimpleNamespace(said_to=said_to))
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    cfg = {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"}
+
+    solo, fake = provider(cfg, platform="buzz", user_id="pub-g", chat_id="solo-1", chat_type="group")
+    solo.on_turn_start(1, "Solo private note", author_id="pub-g")
+    solo.sync_turn("Solo private note", "Noted.")
+    state["said_to"] = "its people"
+    solo.on_turn_start(2, "Now with Marco", author_id="pub-g")
+    solo.handle_tool_call("long_term_memory_search", {"query": "note"})
+    solo.sync_turn("Now with Marco", "Noted.")
+    solo.shutdown()
+
+    assert _tags(fake) == [{"audience:person:p-giulia"}, {"audience:buzz:solo-1"}]
+    assert _scopes(fake) == [[["audience:person:p-giulia"], ["audience:company"]], [["audience:buzz:solo-1"]]]
+    assert _filters(fake) == [("company", ("audience:company", "audience:buzz:solo-1"), "any_strict"), ("public", None, None)]
+
+    group_dm, fake_gdm = provider(cfg, platform="buzz", user_id="pub-g", chat_id="group-dm-1", chat_type="dm")
+    group_dm.sync_turn("Group DM note", "Noted.")
+    group_dm.handle_tool_call("long_term_memory_search", {"query": "note"})
+    group_dm.shutdown()
+    assert _tags(fake_gdm) == [{"audience:buzz:group-dm-1"}]
+    assert _scopes(fake_gdm) == [[["audience:buzz:group-dm-1"]]]
+    assert _filters(fake_gdm) == [("company", ("audience:company", "audience:buzz:group-dm-1"), "any_strict"), ("public", None, None)]
+
+
+def test_cron_ignores_person_id_and_stays_on_installation_and_company_recall(provider, monkeypatch):
+    def resolve(**kwargs):
+        return {"inside": True, "owner": True, "person_id": "p-giulia", "earlier_person_ids": ("here-1",)}
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "retain_cron": True, "speaker_resolver": "company_speakers:who_speaks"},
+        agent_context="cron",
+        platform="cron",
+    )
+    instance.sync_turn("Morning check", "Done.")
+    instance.handle_tool_call("long_term_memory_search", {"query": "check"})
+    instance.shutdown()
+    assert _tags(fake) == [{"audience:installation"}]
+    assert _scopes(fake) == [[["audience:installation"], ["audience:company"]]]
+    assert _filters(fake) == [("company", ("audience:company",), "any_strict"), ("public", None, None)]

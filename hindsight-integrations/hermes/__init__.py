@@ -706,6 +706,7 @@ _BANK_LABELS = {TEAM_BANK: "the team's knowledge", PUBLIC_BANK: "public knowledg
 AUDIENCE = "audience:"
 EVERYONE_INSIDE = AUDIENCE + "company"
 OWNERS_OWN = AUDIENCE + "installation"
+PERSON_AUDIENCE = AUDIENCE + "person:"
 SAID_TO_EVERYONE = "everyone"
 SAID_TO_THE_AGENTS = "the agents"
 
@@ -964,6 +965,10 @@ class HindsightMemoryProvider(MemoryProvider):
         # saves the turn.
         self._shared_with = self._buffered_audience = ""
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
+        self._owner = self._buffered_owner = False
+        self._person_id = ""
+        self._earlier_person_ids: tuple[str, ...] = ()
+        self._buffered_earlier_person_ids: tuple[str, ...] = ()
         self._speaker = self._session_speaker = self._buffered_speaker = ""
         self._speaker_groups: tuple[str, ...] = ()
         self._speaker_roster: tuple[str, ...] = ()
@@ -971,6 +976,10 @@ class HindsightMemoryProvider(MemoryProvider):
         self._turn_audience: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_audience_{id(self)}")
         self._turn_said_to_the_agents: contextvars.ContextVar[bool] = contextvars.ContextVar(
             f"hindsight_turn_said_to_the_agents_{id(self)}"
+        )
+        self._turn_owner: contextvars.ContextVar[bool] = contextvars.ContextVar(f"hindsight_turn_owner_{id(self)}")
+        self._turn_earlier_person_ids: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
+            f"hindsight_turn_earlier_person_ids_{id(self)}"
         )
         self._turn_speaker: contextvars.ContextVar[str] = contextvars.ContextVar(f"hindsight_turn_speaker_{id(self)}")
         self._turn_speaker_groups: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar(
@@ -1033,7 +1042,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._apply_retain_policy({})
 
         # Recall: pending prefetch block + count, and the indicator state (recall_status()).
-        self._prefetch_result, self._prefetch_count, self._prefetch_audience = "", 0, ""
+        self._prefetch_result, self._prefetch_count, self._prefetch_audience = "", 0, None
         self._prefetch_lock = threading.Lock()
         self._prefetch_thread = None
         # Whether a background recall was queued in this session. Until one is, prefetch() queues
@@ -2033,6 +2042,9 @@ class HindsightMemoryProvider(MemoryProvider):
         self._bank_named = False
         self._shared_with = self._buffered_audience = ""
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
+        self._owner = self._buffered_owner = False
+        self._person_id = ""
+        self._earlier_person_ids = self._buffered_earlier_person_ids = ()
         self._speaker = self._session_speaker = self._buffered_speaker = ""
         self._speaker_groups = ()
         self._effective_platform = self._platform
@@ -2049,6 +2061,7 @@ class HindsightMemoryProvider(MemoryProvider):
         self._apply_resolved_speaker(cfg, resolved, initial=True)
         self._session_speaker = self._speaker
         self._buffered_audience, self._buffered_said_to_the_agents = self._shared_with, self._said_to_the_agents
+        self._buffered_owner, self._buffered_earlier_person_ids = self._owner, self._earlier_person_ids
         self._buffered_speaker, self._buffered_bank_id = self._speaker, self._bank_id
         self._buffered_speaker_groups, self._buffered_inside = self._speaker_groups, self._inside
         self._buffered_platform, self._buffered_chat_type = self._effective_platform, self._effective_chat_type
@@ -2119,6 +2132,8 @@ class HindsightMemoryProvider(MemoryProvider):
             )
             groups: tuple[str, ...] = ()
             roster: tuple[str, ...] = ()
+            person_id = ""
+            earlier_person_ids: tuple[str, ...] = ()
         else:
             eff_platform = str(resolved.get("platform") or self._platform).strip() or self._platform
             eff_chat_type = (
@@ -2143,7 +2158,22 @@ class HindsightMemoryProvider(MemoryProvider):
             )
             groups = tuple(g for item in (resolved.get("groups") or ()) if (g := _spoken_name(item)))
             roster = tuple(r for item in (resolved.get("roster") or ()) if (r := _spoken_name(item)))
+            person_id = str(resolved.get("person_id") or "").strip() if inside else ""
+            earlier_person_ids = (
+                tuple(
+                    dict.fromkeys(
+                        cleaned
+                        for item in (resolved.get("earlier_person_ids") or ())
+                        if (cleaned := str(item or "").strip()) and cleaned != person_id
+                    )
+                )
+                if person_id
+                else ()
+            )
         self._person = person
+        self._owner = owner
+        self._person_id = person_id
+        self._earlier_person_ids = earlier_person_ids
         self._inside = inside
         self._speaker = speaker
         self._speaker_groups = groups
@@ -2156,19 +2186,22 @@ class HindsightMemoryProvider(MemoryProvider):
             self._bank_named = False
         self._write_bank_ids = [self._bank_id]
         self._read_banks = [self._bank_id, PUBLIC_BANK]
-        self._shared_with, self._said_to_the_agents = (
-            (OWNERS_OWN, False)
-            if owner
-            else self._conversation_audience(
+        if not self._inside:
+            self._shared_with, self._said_to_the_agents = "", False
+        elif owner:
+            if person_id and not self._result_can_go_anywhere():
+                self._shared_with, self._said_to_the_agents = f"{PERSON_AUDIENCE}{person_id}", True
+            else:
+                self._shared_with, self._said_to_the_agents = OWNERS_OWN, False
+        else:
+            self._shared_with, self._said_to_the_agents = self._conversation_audience(
                 cfg.get("audience_resolver"),
                 platform=eff_platform,
                 person=person,
                 chat_type=eff_chat_type,
                 chat_id=eff_chat_id,
+                person_id=person_id,
             )
-            if self._inside
-            else ("", False)
-        )
 
     def _conversation_audience(
         self,
@@ -2178,19 +2211,24 @@ class HindsightMemoryProvider(MemoryProvider):
         person: str | None = None,
         chat_type: str | None = None,
         chat_id: str | None = None,
+        person_id: str | None = None,
     ) -> tuple[str, bool]:
         """The conversation's audience, and whether it is said to the agents. ``audience:company``
-        when the resolver answers that everyone in the company can read this conversation, else the
-        conversation's own audience: a resolver missing, failing or unsure keeps what is said here
-        with the people who were here, and does not call it said to the agents."""
+        when the resolver answers that everyone in the company can read this conversation,
+        ``audience:person:<id>`` when a verified single-person conversation resolves to a canonical
+        company person, else the conversation's own audience: a resolver missing, failing or unsure
+        keeps what is said here with the people who were here, and does not call it said to the
+        agents."""
         plat = (platform or self._effective_platform or self._platform).lower()
         ct = self._effective_chat_type if chat_type is None else chat_type
         cid = self._effective_chat_id if chat_id is None else chat_id
+        pid = self._person_id if person_id is None else person_id
         own = f"{AUDIENCE}{plat}:{cid or person or self._user_id}"
+        personal = f"{PERSON_AUDIENCE}{pid}" if pid else own
         if plat not in self._inside_platforms:
-            return own, ct == "dm"
+            return (personal, True) if ct == "dm" else (own, False)
         if not resolver or not cid:
-            return own, ct == "dm"
+            return (personal, True) if ct == "dm" else (own, False)
         try:
             module, _, function = str(resolver).partition(":")
             answers = getattr(importlib.import_module(module), function)
@@ -2198,7 +2236,11 @@ class HindsightMemoryProvider(MemoryProvider):
         except Exception as exc:
             logger.warning("Memory: the audience of %s could not be read, so it stays its own: %r", own, exc)
             return own, False
-        return (EVERYONE_INSIDE if said_to == SAID_TO_EVERYONE else own), said_to == SAID_TO_THE_AGENTS
+        if said_to == SAID_TO_EVERYONE:
+            return EVERYONE_INSIDE, False
+        if said_to == SAID_TO_THE_AGENTS:
+            return personal, True
+        return own, False
 
     def on_turn_start(self, turn_number: int, message: str, **kwargs) -> None:
         """A member can open or close a channel, bring a colleague into a chat kept with the
@@ -2240,6 +2282,8 @@ class HindsightMemoryProvider(MemoryProvider):
                 logger.info("Memory: %s is now shared with %s", prev_shared, self._shared_with)
             self._turn_audience.set(self._shared_with)
             self._turn_said_to_the_agents.set(self._said_to_the_agents)
+            self._turn_owner.set(self._owner)
+            self._turn_earlier_person_ids.set(self._earlier_person_ids)
             self._turn_speaker.set(self._speaker)
             self._turn_speaker_groups.set(self._speaker_groups)
             self._turn_speaker_roster.set(self._speaker_roster)
@@ -2253,6 +2297,8 @@ class HindsightMemoryProvider(MemoryProvider):
         now, self._said_to_the_agents = self._conversation_audience(self._config.get("audience_resolver"))
         self._turn_audience.set(now)
         self._turn_said_to_the_agents.set(self._said_to_the_agents)
+        self._turn_owner.set(self._owner)
+        self._turn_earlier_person_ids.set(self._earlier_person_ids)
         if now != self._shared_with:
             logger.info("Memory: %s is now shared with %s", self._shared_with, now)
             self._shared_with = now
@@ -2263,7 +2309,13 @@ class HindsightMemoryProvider(MemoryProvider):
         everyone = {"tags": [EVERYONE_INSIDE], "match": "any_strict"}
         if self._result_can_go_anywhere():
             return [everyone]
-        return [{"tags": list(dict.fromkeys((EVERYONE_INSIDE, audience))), "match": "any_strict"}]
+        tags: list[str] = [EVERYONE_INSIDE, audience]
+        if audience.startswith(PERSON_AUDIENCE):
+            earlier = self._turn_earlier_person_ids.get(self._earlier_person_ids)
+            tags.extend(f"{PERSON_AUDIENCE}{old_id}" for old_id in earlier if old_id)
+            if self._turn_owner.get(self._owner):
+                tags.append(OWNERS_OWN)
+        return [{"tags": list(dict.fromkeys(tags)), "match": "any_strict"}]
 
     def _result_can_go_anywhere(self) -> bool:
         return getattr(self, "_agent_context", "primary") == "cron"
@@ -2274,8 +2326,7 @@ class HindsightMemoryProvider(MemoryProvider):
         return [[audience], [EVERYONE_INSIDE]] if self._teaches_the_company(audience) else [[audience]]
 
     def _teaches_the_company(self, audience: str) -> bool:
-        chat_type = self._turn_chat_type.get(self._effective_chat_type or self._chat_type)
-        said_to_the_agents = chat_type == "dm" or self._turn_said_to_the_agents.get(self._said_to_the_agents)
+        said_to_the_agents = self._turn_said_to_the_agents.get(self._said_to_the_agents)
         return audience == OWNERS_OWN or (audience not in ("", EVERYONE_INSIDE) and said_to_the_agents)
 
     def _bank_label(self, bank: str) -> str:
@@ -2624,9 +2675,17 @@ class HindsightMemoryProvider(MemoryProvider):
         """What the agent tells someone who asks about another audience, in this conversation's words."""
         if not getattr(self, "_audience", False) or not getattr(self, "_shared_with", ""):
             return ""
-        if self._shared_with == OWNERS_OWN:
+        if self._owner or self._shared_with == OWNERS_OWN:
             if self._result_can_go_anywhere():
                 return ""
+            if self._shared_with.startswith(PERSON_AUDIENCE):
+                return (
+                    f"\n\n# What you can use from memory\nYou use what everyone at {self._company} can read, what "
+                    "this person told you in their own chats, and what was said on this computer. When asked about "
+                    "something nothing here tells you, answer that it may have been said in a private channel or in "
+                    "another colleague's direct message, which you cannot use here, and that Settings › Memory lists "
+                    "every memory."
+                )
             return (
                 f"\n\n# What you can use from memory\nYou use what everyone at {self._company} can read and what was "
                 "said to you on this computer. When asked about something nothing here tells you, answer that it may "
@@ -2644,7 +2703,7 @@ class HindsightMemoryProvider(MemoryProvider):
             + (
                 " What you learn here about the work also reaches the company's other agents; a person's private "
                 "matters, and what they ask you to keep between you, stay here."
-                if direct
+                if direct or self._said_to_the_agents
                 else ""
             )
         )
@@ -2876,8 +2935,9 @@ class HindsightMemoryProvider(MemoryProvider):
         with self._prefetch_lock:
             result, count, audience = self._prefetch_result, self._prefetch_count, self._prefetch_audience
             self._prefetch_result, self._prefetch_count = "", 0
-        if result and audience != self._shared_with:
-            logger.debug("Prefetch: dropped a recall made for %s in a turn shared with %s", audience, self._shared_with)
+        expected_key = (self._shared_with, self._owner, self._earlier_person_ids)
+        if result and audience != expected_key:
+            logger.debug("Prefetch: dropped a recall made for %s in a turn shared with %s", audience, expected_key)
             result, count = "", 0
         return self._finish_prefetch(result, count)
 
@@ -2907,12 +2967,15 @@ class HindsightMemoryProvider(MemoryProvider):
             # retain to be recall-visible so the warmed context includes it.
             if self._prefetch_waits_for_retain:
                 self._wait_for_retains_drained(self._prefetch_retain_drain_timeout)
-            audience = self._shared_with
+            audience = self._turn_audience.get(self._shared_with)
+            owner = self._turn_owner.get(self._owner)
+            earlier = self._turn_earlier_person_ids.get(self._earlier_person_ids)
+            prefetch_key = (audience, owner, earlier)
             text, count = self._do_recall(query, audience=audience)
             if text:
                 with self._prefetch_lock:
                     if generation == self._prefetch_generation:
-                        self._prefetch_result, self._prefetch_count, self._prefetch_audience = text, count, audience
+                        self._prefetch_result, self._prefetch_count, self._prefetch_audience = text, count, prefetch_key
 
         self._prefetch_thread = spawn_context_thread(_run, name="hindsight-prefetch")
         self._prefetch_thread.start()
@@ -3197,6 +3260,8 @@ class HindsightMemoryProvider(MemoryProvider):
             self._last_retained_turn_count = 0
             self._document_id = _mint_document_id(self._session_id)
             self._buffered_audience, self._buffered_said_to_the_agents = audience, said_to_the_agents
+            self._buffered_owner = self._turn_owner.get(self._owner)
+            self._buffered_earlier_person_ids = self._turn_earlier_person_ids.get(self._earlier_person_ids)
             self._buffered_speaker, self._buffered_bank_id = speaker, bank_id
             self._buffered_speaker_groups = self._turn_speaker_groups.get(self._speaker_groups)
             self._buffered_speaker_roster = self._turn_speaker_roster.get(self._speaker_roster)
@@ -3382,7 +3447,7 @@ class HindsightMemoryProvider(MemoryProvider):
             return "Memory queued for storage." if self._retain_async else "Memory stored successfully."
         wanted = args.get("for") or "me"
         bank = _SAVE_TARGETS.get(wanted) if self._inside else None
-        kept_here = bank == PUBLIC_BANK and self._shared_with not in (EVERYONE_INSIDE, OWNERS_OWN)
+        kept_here = bank == PUBLIC_BANK and not self._owner and self._shared_with not in (EVERYONE_INSIDE, OWNERS_OWN)
         bank = None if kept_here else bank
         bank = bank or self._bank_id
         item = self._build_retain_kwargs(
@@ -3635,6 +3700,11 @@ class HindsightMemoryProvider(MemoryProvider):
         audience = self._buffered_audience
         tokens = [
             (self._turn_said_to_the_agents, self._turn_said_to_the_agents.set(self._buffered_said_to_the_agents)),
+            (self._turn_owner, self._turn_owner.set(getattr(self, "_buffered_owner", self._owner))),
+            (
+                self._turn_earlier_person_ids,
+                self._turn_earlier_person_ids.set(getattr(self, "_buffered_earlier_person_ids", self._earlier_person_ids)),
+            ),
             (self._turn_speaker, self._turn_speaker.set(self._buffered_speaker)),
             (self._turn_speaker_groups, self._turn_speaker_groups.set(getattr(self, "_buffered_speaker_groups", self._speaker_groups))),
             (self._turn_speaker_roster, self._turn_speaker_roster.set(getattr(self, "_buffered_speaker_roster", self._speaker_roster))),
