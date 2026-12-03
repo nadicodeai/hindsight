@@ -1276,3 +1276,81 @@ def test_cron_ignores_person_id_and_stays_on_installation_and_company_recall(pro
     assert _tags(fake) == [{"audience:installation"}]
     assert _scopes(fake) == [[["audience:installation"], ["audience:company"]]]
     assert _filters(fake) == [("company", ("audience:company",), "any_strict"), ("public", None, None)]
+
+
+def test_inside_dm_without_resolver_or_chat_id_fails_closed(provider, monkeypatch):
+    def resolve(**kwargs):
+        return {"inside": True, "owner": False, "speaker": "Giulia Bianchi", "person_id": "p-giulia"}
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    no_resolver, fake_nr = provider(
+        {**AUDIENCES, "audience_resolver": "", "speaker_resolver": "company_speakers:who_speaks"},
+        platform="buzz",
+        user_id="pub-g",
+        chat_id="dm-g",
+        chat_type="dm",
+    )
+    no_resolver.sync_turn("Unverified DM", "Noted.")
+    no_resolver.shutdown()
+
+    no_chat_id, fake_nc = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        platform="buzz",
+        user_id="pub-g",
+        chat_id="",
+        chat_type="dm",
+    )
+    no_chat_id.sync_turn("Empty chat id DM", "Noted.")
+    no_chat_id.shutdown()
+
+    assert _tags(fake_nr) == [{"audience:buzz:dm-g"}]
+    assert _scopes(fake_nr) == [[["audience:buzz:dm-g"]]]
+    assert _tags(fake_nc) == [{"audience:buzz:buzz-pub-g"}]
+    assert _scopes(fake_nc) == [[["audience:buzz:buzz-pub-g"]]]
+
+
+def test_audience_rule_reflects_person_scoped_dm_and_omits_company_claim_on_group_dm(provider, monkeypatch):
+    state = {"said_to": "the agents"}
+
+    def said_to(platform, chat_id, setting):
+        return state["said_to"]
+
+    def resolve(**kwargs):
+        return {"inside": True, "owner": False, "speaker": "Giulia Bianchi", "person_id": "p-giulia"}
+
+    monkeypatch.setitem(sys.modules, "company_audiences", types.SimpleNamespace(said_to=said_to))
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    cfg = {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"}
+
+    person_dm, _ = provider(cfg, platform="buzz", user_id="pub-g", chat_id="dm-g", chat_type="dm")
+    person_block = person_dm.system_prompt_block()
+    person_dm.shutdown()
+
+    state["said_to"] = "its people"
+    group_dm, _ = provider(cfg, platform="buzz", user_id="pub-g", chat_id="group-dm-1", chat_type="dm")
+    group_block = group_dm.system_prompt_block()
+    group_dm.shutdown()
+
+    assert "one-to-one chats" in person_block
+    assert "Never suggest that it was said somewhere else." not in person_block
+    assert "reaches the company's other agents" in person_block
+    assert "reaches the company's other agents" not in group_block
+
+
+def test_non_person_append_document_id_is_disjoint_from_pre_migration_id(provider, monkeypatch):
+    def resolve(**kwargs):
+        return {"inside": True, "owner": True}
+
+    monkeypatch.setitem(sys.modules, "company_speakers", types.SimpleNamespace(who_speaks=resolve))
+    instance, fake = provider(
+        {**AUDIENCES, "speaker_resolver": "company_speakers:who_speaks"},
+        session_id="w",
+        platform="desktop",
+    )
+    instance.sync_turn("Shared window turn", "Noted.")
+    instance.shutdown()
+
+    doc_id = _documents(fake)[0]
+    assert doc_id == "w:v2:audience:installation:audience:company"
+    assert doc_id != "w:audience:installation:audience:company"
+    assert doc_id.endswith(":audience:installation:audience:company")

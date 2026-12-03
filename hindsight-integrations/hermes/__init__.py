@@ -1818,7 +1818,11 @@ class HindsightMemoryProvider(MemoryProvider):
             if speaker and self._session_speaker and speaker != self._session_speaker
             else document_id
         )
-        own = f"{base}:{audience}"
+        own = (
+            f"{base}:v2:{audience}"
+            if audience != EVERYONE_INSIDE and not audience.startswith(PERSON_AUDIENCE)
+            else f"{base}:{audience}"
+        )
         return f"{own}:{EVERYONE_INSIDE}" if self._teaches_the_company(audience) else own
 
     # -- lifecycle ---------------------------------------------------------------
@@ -2042,9 +2046,9 @@ class HindsightMemoryProvider(MemoryProvider):
         self._bank_named = False
         self._shared_with = self._buffered_audience = ""
         self._said_to_the_agents = self._buffered_said_to_the_agents = False
-        self._owner = self._buffered_owner = False
+        self._owner = False
         self._person_id = ""
-        self._earlier_person_ids = self._buffered_earlier_person_ids = ()
+        self._earlier_person_ids = ()
         self._speaker = self._session_speaker = self._buffered_speaker = ""
         self._speaker_groups = ()
         self._effective_platform = self._platform
@@ -2061,7 +2065,6 @@ class HindsightMemoryProvider(MemoryProvider):
         self._apply_resolved_speaker(cfg, resolved, initial=True)
         self._session_speaker = self._speaker
         self._buffered_audience, self._buffered_said_to_the_agents = self._shared_with, self._said_to_the_agents
-        self._buffered_owner, self._buffered_earlier_person_ids = self._owner, self._earlier_person_ids
         self._buffered_speaker, self._buffered_bank_id = self._speaker, self._bank_id
         self._buffered_speaker_groups, self._buffered_inside = self._speaker_groups, self._inside
         self._buffered_platform, self._buffered_chat_type = self._effective_platform, self._effective_chat_type
@@ -2228,7 +2231,7 @@ class HindsightMemoryProvider(MemoryProvider):
         if plat not in self._inside_platforms:
             return (personal, True) if ct == "dm" else (own, False)
         if not resolver or not cid:
-            return (personal, True) if ct == "dm" else (own, False)
+            return own, False
         try:
             module, _, function = str(resolver).partition(":")
             answers = getattr(importlib.import_module(module), function)
@@ -2692,6 +2695,20 @@ class HindsightMemoryProvider(MemoryProvider):
                 "have been said in a private channel or in a colleague's direct message, which you cannot use here, "
                 "and that Settings › Memory lists every memory."
             )
+        if self._shared_with.startswith(PERSON_AUDIENCE):
+            return (
+                f"\n\n# What you can use from memory\nYou are in a one-to-one conversation with this person, and you "
+                f"use what everyone at {self._company} can read and what this person taught any agent in their own "
+                "one-to-one chats. When asked about something nothing here tells you, answer that nothing here says "
+                "anything about it and that it may have been said in a private channel or in another colleague's "
+                "direct message, which you cannot use here."
+                + (
+                    " What you learn here about the work also reaches the company's other agents; a person's private "
+                    "matters, and what they ask you to keep between you, stay here."
+                    if self._said_to_the_agents
+                    else ""
+                )
+            )
         name = _spoken_name(self._chat_name)
         direct = self._chat_type == "dm"
         where = "this direct message" if direct else f"#{name}" if name else "this conversation"
@@ -2703,7 +2720,7 @@ class HindsightMemoryProvider(MemoryProvider):
             + (
                 " What you learn here about the work also reaches the company's other agents; a person's private "
                 "matters, and what they ask you to keep between you, stay here."
-                if direct or self._said_to_the_agents
+                if self._said_to_the_agents
                 else ""
             )
         )
@@ -3260,8 +3277,6 @@ class HindsightMemoryProvider(MemoryProvider):
             self._last_retained_turn_count = 0
             self._document_id = _mint_document_id(self._session_id)
             self._buffered_audience, self._buffered_said_to_the_agents = audience, said_to_the_agents
-            self._buffered_owner = self._turn_owner.get(self._owner)
-            self._buffered_earlier_person_ids = self._turn_earlier_person_ids.get(self._earlier_person_ids)
             self._buffered_speaker, self._buffered_bank_id = speaker, bank_id
             self._buffered_speaker_groups = self._turn_speaker_groups.get(self._speaker_groups)
             self._buffered_speaker_roster = self._turn_speaker_roster.get(self._speaker_roster)
@@ -3700,11 +3715,6 @@ class HindsightMemoryProvider(MemoryProvider):
         audience = self._buffered_audience
         tokens = [
             (self._turn_said_to_the_agents, self._turn_said_to_the_agents.set(self._buffered_said_to_the_agents)),
-            (self._turn_owner, self._turn_owner.set(getattr(self, "_buffered_owner", self._owner))),
-            (
-                self._turn_earlier_person_ids,
-                self._turn_earlier_person_ids.set(getattr(self, "_buffered_earlier_person_ids", self._earlier_person_ids)),
-            ),
             (self._turn_speaker, self._turn_speaker.set(self._buffered_speaker)),
             (self._turn_speaker_groups, self._turn_speaker_groups.set(getattr(self, "_buffered_speaker_groups", self._speaker_groups))),
             (self._turn_speaker_roster, self._turn_speaker_roster.set(getattr(self, "_buffered_speaker_roster", self._speaker_roster))),
