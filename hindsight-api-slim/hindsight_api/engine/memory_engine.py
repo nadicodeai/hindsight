@@ -11980,6 +11980,7 @@ class MemoryEngine(MemoryEngineInterface):
         add_tags: list[str] | None = None,
         remove_tags: list[str] | None = None,
         observation_scopes: list[list[str]] | str | None = None,
+        consolidate: bool = True,
         request_context: "RequestContext",
     ) -> bool:
         """
@@ -12172,7 +12173,7 @@ class MemoryEngine(MemoryEngineInterface):
                 await self._bank_stats_cache.invalidate(get_current_schema(), bank_id)
             except Exception as e:
                 logger.warning(f"Failed to invalidate bank stats cache after document update for bank {bank_id}: {e}")
-        if invalidated_obs > 0 or requeued_units > 0:
+        if consolidate and (invalidated_obs > 0 or requeued_units > 0):
             config = await self._config_resolver.resolve_full_config(bank_id, request_context)
             if config.enable_auto_consolidation:
                 # Built (and so timestamped) now, before the consolidation it is recorded on can run.

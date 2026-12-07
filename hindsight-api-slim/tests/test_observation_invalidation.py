@@ -1647,3 +1647,192 @@ class TestOrphanObservationRepair:
                 )
         finally:
             await memory.delete_bank(bank_id, request_context=request_context)
+
+
+class TestScopeSelectiveRetagAndBatchedConsolidation:
+    @pytest.mark.asyncio
+    async def test_scope_selective_retag_keeps_untouched_scope_observations_and_cosources(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        import json
+
+        bank_id = f"test-selective-retag-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_id = f"doc-{uuid.uuid4().hex[:8]}"
+                mem_ids = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_id, [("Alice approved the vendor list.", "world")]
+                )
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["audience:person:alice", "audience:installation"],
+                    doc_id,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["audience:person:alice", "audience:installation"],
+                    json.dumps([["audience:person:alice"], ["audience:installation"]]),
+                    mem_ids[0],
+                )
+                alice_cosource = await _insert_memory(memory, conn, bank_id, "Alice handles vendor reviews.")
+                inst_cosource = await _insert_memory(memory, conn, bank_id, "Installation default vendor note.")
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:person:alice"], alice_cosource
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:installation"], inst_cosource
+                )
+                obs_alice = await _insert_observation(
+                    memory, conn, bank_id, "Alice approved vendor list (alice scope).", [mem_ids[0], alice_cosource]
+                )
+                obs_inst = await _insert_observation(
+                    memory, conn, bank_id, "Alice approved vendor list (inst scope).", [mem_ids[0], inst_cosource]
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:person:alice"], obs_alice
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:installation"], obs_inst
+                )
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()) as mock_consolidate:
+                await memory.update_document(
+                    doc_id,
+                    bank_id,
+                    tags=["audience:person:alice", "audience:company"],
+                    observation_scopes=[["audience:person:alice"], ["audience:company"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+                mock_consolidate.assert_not_awaited()
+
+            async with pool.acquire() as conn:
+                remaining_obs = await _get_observation_ids(conn, bank_id)
+                assert str(obs_alice) in remaining_obs
+                assert str(obs_inst) not in remaining_obs
+                assert await _get_consolidated_at(conn, alice_cosource, bank_id) is not None
+                assert await _get_consolidated_at(conn, inst_cosource, bank_id) is None
+                assert await _get_consolidated_at(conn, mem_ids[0], bank_id) is None
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    async def test_pure_scope_removal_does_not_requeue_unit_itself(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        import json
+
+        bank_id = f"test-remove-scope-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_id = f"doc-{uuid.uuid4().hex[:8]}"
+                mem_ids = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_id, [("Private note.", "world")]
+                )
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["audience:person:alice", "audience:company"],
+                    doc_id,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["audience:person:alice", "audience:company"],
+                    json.dumps([["audience:person:alice"], ["audience:company"]]),
+                    mem_ids[0],
+                )
+                obs_alice = await _insert_observation(memory, conn, bank_id, "Private alice.", mem_ids)
+                obs_company = await _insert_observation(memory, conn, bank_id, "Shared company.", mem_ids)
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:person:alice"], obs_alice
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:company"], obs_company
+                )
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()) as mock_consolidate:
+                await memory.update_document(
+                    doc_id,
+                    bank_id,
+                    tags=["audience:person:alice"],
+                    observation_scopes=[["audience:person:alice"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+                mock_consolidate.assert_not_awaited()
+
+            async with pool.acquire() as conn:
+                remaining_obs = await _get_observation_ids(conn, bank_id)
+                assert str(obs_alice) in remaining_obs
+                assert str(obs_company) not in remaining_obs
+                assert await _get_consolidated_at(conn, mem_ids[0], bank_id) is not None
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_consolidation_skips_llm_for_already_covered_scope_when_adding_new_scope(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+
+        bank_id = f"test-skip-covered-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_id = f"doc-{uuid.uuid4().hex[:8]}"
+                mem_ids = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_id, [("Alice keeps price lists in Commerciale.", "world")]
+                )
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["audience:person:alice"],
+                    doc_id,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["audience:person:alice"],
+                    json.dumps([["audience:person:alice"]]),
+                    mem_ids[0],
+                )
+                obs_alice = await _insert_observation(memory, conn, bank_id, "Alice price lists.", mem_ids)
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:person:alice"], obs_alice
+                )
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_id,
+                    bank_id,
+                    tags=["audience:person:alice", "audience:company"],
+                    observation_scopes=[["audience:person:alice"], ["audience:company"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            llm_calls: list[list[str]] = []
+
+            async def fake_llm(**kwargs):
+                llm_calls.append([str(m["id"]) for m in kwargs["memories"]])
+                return C._BatchLLMResult(
+                    creates=[C._CreateAction(text="Alice keeps price lists.", source_fact_ids=[str(mem_ids[0])])]
+                )
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            assert len(llm_calls) == 1
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            scopes = sorted(tuple(sorted(o["tags"])) for o in obs["items"])
+            assert scopes == [("audience:company",), ("audience:person:alice",)]
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)

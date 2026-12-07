@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ....config import get_config
@@ -202,7 +202,7 @@ async def observations_for_sources(
         # PG: use native array overlap operator
         rows = await conn.fetch(
             f"""
-            SELECT id, source_memory_ids
+            SELECT id, source_memory_ids, tags
             FROM {fq_table("memory_units")}
             WHERE bank_id = $1
               AND fact_type = 'observation'
@@ -215,7 +215,7 @@ async def observations_for_sources(
         # Oracle / default: use observation_sources junction table
         rows = await conn.fetch(
             f"""
-            SELECT mu.id, mu.source_memory_ids
+            SELECT mu.id, mu.source_memory_ids, mu.tags
             FROM {fq_table("memory_units")} mu
             WHERE mu.bank_id = $1
               AND mu.fact_type = 'observation'
@@ -235,6 +235,7 @@ async def observations_for_sources(
             text="",
             fact_type="observation",
             source_memory_ids=[str(src_id) for src_id in (row["source_memory_ids"] or [])],
+            tags=list(row["tags"] or []),
         )
         for row in rows
     ]
@@ -248,6 +249,7 @@ async def delete_stale_observations(
     bank_id: str,
     fact_ids: Sequence[str | uuid.UUID],
     also_lock: Sequence[uuid.UUID] = (),
+    keep_scopes_by_fact: Mapping[str, set[frozenset[str]]] | None = None,
 ) -> int:
     """Delete observations whose source memories are about to be removed.
 
@@ -282,6 +284,15 @@ async def delete_stale_observations(
         if fact_uuids
         else []
     )
+    if keep_scopes_by_fact is not None and affected_obs:
+        affected_obs = [
+            obs
+            for obs in affected_obs
+            if any(
+                src_id in keep_scopes_by_fact and frozenset(obs.tags or ()) not in keep_scopes_by_fact[src_id]
+                for src_id in obs.source_memory_ids
+            )
+        ]
     # The rows go for good below; the change history keeps their ids (#5638).
     note_observations_removed({obs.unit_id: list(obs.source_memory_ids) for obs in affected_obs}, fact_uuids)
 

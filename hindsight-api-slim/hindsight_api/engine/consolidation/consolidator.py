@@ -2794,34 +2794,58 @@ async def _process_memory_batch(
     # applies the source-facts token limits a strategy may override.
     config = _config_for_scope(config, fact_tags)
 
+    # Skip memories that are already incorporated into a live observation for this exact
+    # scope (e.g. after a scope-selective retag added a new scope while keeping this one).
+    already_covered_ids: set[str] = set()
+    if memories:
+        target_scope = frozenset(fact_tags)
+        async with acquire_with_retry(pool) as check_conn:
+            existing_obs = await get_memories().observations_for_sources(
+                conn=check_conn,
+                ops=getattr(pool, "ops", None),
+                fq_table=fq_table,
+                bank_id=bank_id,
+                unit_ids=[m["id"] for m in memories],
+            )
+        already_covered_ids = {
+            src_id
+            for obs in existing_obs
+            if frozenset(obs.tags or ()) == target_scope
+            for src_id in obs.source_memory_ids
+        }
+    active_memories = [m for m in memories if str(m["id"]) not in already_covered_ids]
+
     # 1. Parallel recalls — one per fact
     # When obs_tags_override is set, use it as the observation scope for all facts.
     t0 = time.perf_counter()
     observation_scope_tags = obs_tags_override if obs_tags_override is not None else None
-    # Every recall's query vector in ONE embedder call: each recall embedding its own fact
-    # text cost one round trip per fact, up to batch_size × parallelism at once (#5647).
-    # Same texts, same input type, so the vectors are the ones each recall made itself.
-    query_embeddings = await embedding_utils.generate_embeddings_batch(
-        memory_engine.embeddings, [m["text"] for m in memories], input_type="query"
-    )
-    recall_tasks = [
-        _find_related_observations(
-            memory_engine=memory_engine,
-            bank_id=bank_id,
-            query=m["text"],
-            request_context=request_context,
-            tags=observation_scope_tags if observation_scope_tags is not None else (m.get("tags") or []),
-            config=config,
-            query_embedding=query_embedding,
+    if active_memories:
+        # Every recall's query vector in ONE embedder call: each recall embedding its own fact
+        # text cost one round trip per fact, up to batch_size × parallelism at once (#5647).
+        # Same texts, same input type, so the vectors are the ones each recall made itself.
+        query_embeddings = await embedding_utils.generate_embeddings_batch(
+            memory_engine.embeddings, [m["text"] for m in active_memories], input_type="query"
         )
-        for m, query_embedding in zip(memories, query_embeddings, strict=True)
-    ]
-    # A failed recall must fail the batch rather than degrade to "no related
-    # observations": proceeding with an empty candidate set would hide an
-    # existing twin from the LLM and turn an UPDATE into a duplicate CREATE.
-    # The batch's memories stay unconsolidated and are picked up on retry.
-    per_fact_recalls = await _gather_or_cancel(recall_tasks)
-    if perf:
+        recall_tasks = [
+            _find_related_observations(
+                memory_engine=memory_engine,
+                bank_id=bank_id,
+                query=m["text"],
+                request_context=request_context,
+                tags=observation_scope_tags if observation_scope_tags is not None else (m.get("tags") or []),
+                config=config,
+                query_embedding=query_embedding,
+            )
+            for m, query_embedding in zip(active_memories, query_embeddings, strict=True)
+        ]
+        # A failed recall must fail the batch rather than degrade to "no related
+        # observations": proceeding with an empty candidate set would hide an
+        # existing twin from the LLM and turn an UPDATE into a duplicate CREATE.
+        # The batch's memories stay unconsolidated and are picked up on retry.
+        per_fact_recalls = await _gather_or_cancel(recall_tasks)
+    else:
+        per_fact_recalls = []
+    if perf and active_memories:
         perf.record_timing("recall", time.perf_counter() - t0)
 
     # Keep the first observation for each id, in recall order.
@@ -2839,7 +2863,7 @@ async def _process_memory_batch(
     # the bank-wide max_observations_per_scope for scopes matching its tag pattern.
     max_obs = _effective_scope_limit(config, fact_tags)
     remaining_observation_slots: int | None = None
-    if max_obs >= 0 and fact_tags:
+    if active_memories and max_obs >= 0 and fact_tags:
         # max_obs == 0 means "no new observations": there are no slots regardless
         # of the current count, so skip the count query for that case.
         current_count = 0
@@ -2856,14 +2880,14 @@ async def _process_memory_batch(
     # 2c. Triage: restatements and chatter are settled by a typed judgment, not the LLM.
     # The engine is the one this MemoryEngine was given, the same way config is this batch's.
     triage = TriageResult()
-    if (decision_model := triage_model(config, memory_engine.decision_engine_for)) is not None:
+    if active_memories and (decision_model := triage_model(config, memory_engine.decision_engine_for)) is not None:
         triage = await triage_facts(
-            memories,
+            active_memories,
             [list(r.results) for r in per_fact_recalls],
             decision_model,
             mission=(config.observations_mission or "").strip(),
         )
-    llm_memories = [m for m in memories if not triage.settled(str(m["id"]))]
+    llm_memories = [m for m in active_memories if not triage.settled(str(m["id"]))]
 
     # 3. Single LLM call — skipped when triage settled every fact.
     t0 = time.perf_counter()
@@ -2878,7 +2902,7 @@ async def _process_memory_batch(
             max_observations_per_scope=max_obs,
             closest={
                 str(m["id"]): [str(o.id) for o in r.results[:_CLOSEST_SHOWN]]
-                for m, r in zip(memories, per_fact_recalls, strict=True)
+                for m, r in zip(active_memories, per_fact_recalls, strict=True)
             },
         )
         if llm_memories

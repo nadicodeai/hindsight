@@ -459,22 +459,31 @@ async def retag_document_memories(
         document_id,
         bank_id,
     )
-    from ...consolidation.consolidator import write_scopes_changed
+    from ...consolidation.consolidator import _resolve_write_scopes
 
-    # Only the units whose observation scopes actually move: under `shared` or an explicit
-    # scope list a tag change leaves every observation where it was (#5593).
-    unit_ids: list[str] = []
+    # Only invalidate observations whose scope tag set is no longer among a moved unit's
+    # new write scopes, and only requeue units that gained at least one new write scope.
+    moved_ids: list[str] = []
+    requeue_ids: list[str] = []
+    keep_scopes_by_fact: dict[str, set[frozenset[str]]] = {}
     for row in unit_rows:
         if row["fact_type"] not in ("experience", "world"):
             continue
         new_scopes = rescoped(row["observation_scopes"])
-        if write_scopes_changed(
-            row["tags"],
-            row["observation_scopes"],
-            retagged(row["tags"]),
-            row["observation_scopes"] if new_scopes is None else new_scopes,
-        ):
-            unit_ids.append(str(row["id"]))
+        final_scopes = row["observation_scopes"] if new_scopes is None else new_scopes
+        old_scope_set = set(
+            _resolve_write_scopes({"tags": row["tags"], "observation_scopes": row["observation_scopes"]})
+        )
+        new_scope_set = set(_resolve_write_scopes({"tags": retagged(row["tags"]), "observation_scopes": final_scopes}))
+        removed = old_scope_set - new_scope_set
+        added = new_scope_set - old_scope_set
+        if removed or added:
+            uid = str(row["id"])
+            moved_ids.append(uid)
+            if removed:
+                keep_scopes_by_fact[uid] = old_scope_set & new_scope_set
+            if added:
+                requeue_ids.append(uid)
 
     _by_scopes: dict[str, list] = {}
     for _row in unit_rows:
@@ -483,15 +492,20 @@ async def retag_document_memories(
             _by_scopes.setdefault(_scopes_json, []).append(_row["id"])
 
     # Sweep BEFORE any write, the way the delete path does: it locks the units this writes, the
-    # observations over the units that move and their co-sources in OTHER documents in one id
-    # order, then deletes those observations and requeues the co-sources. Writing the own units
-    # first and reaching for the shared rows after deadlocked two tag updates of documents that
-    # share an observation, or one and a document delete (#6653).
+    # observations over the units that lost a scope and their co-sources in OTHER documents in
+    # one id order, then deletes only observations outside the units' new scopes and requeues
+    # their surviving co-sources (#6653).
     own_written = (
         [row["id"] for row in unit_rows] if tags is not None else [i for ids in _by_scopes.values() for i in ids]
     )
     invalidated_obs = await delete_stale_observations(
-        conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, fact_ids=unit_ids, also_lock=own_written
+        conn=conn,
+        ops=ops,
+        fq_table=fq_table,
+        bank_id=bank_id,
+        fact_ids=list(keep_scopes_by_fact.keys()),
+        also_lock=own_written,
+        keep_scopes_by_fact=keep_scopes_by_fact,
     )
 
     for _scopes_json, _ids in _by_scopes.items():
@@ -508,11 +522,11 @@ async def retag_document_memories(
         # Stamp them: an in-flight consolidation that read them under the old scopes must see
         # the edit and drop its result (#4831), or it rebuilds the observation just deleted.
         # Only those: stamping a unit whose scopes did not move would discard a still-valid result.
-        if unit_ids:
+        if moved_ids:
             await conn.execute(
                 f"UPDATE {fq_table('memory_units')} SET updated_at = now() WHERE bank_id = $1 AND id = ANY($2::uuid[])",
                 bank_id,
-                [uuid.UUID(uid) for uid in unit_ids],
+                [uuid.UUID(uid) for uid in moved_ids],
             )
     else:
         await conn.execute(
@@ -547,10 +561,10 @@ async def retag_document_memories(
             _ids,
         )
 
-    if unit_ids:
-        unit_uuids = [uuid.UUID(uid) for uid in unit_ids]
-        # Requeue every unit that moved — bookkeeping only, so `updated_at` stays put (see
-        # META_UPDATED_AT); the write above is what stamped these rows.
+    if requeue_ids:
+        unit_uuids = [uuid.UUID(uid) for uid in requeue_ids]
+        # Requeue every unit that gained a new write scope — bookkeeping only, so `updated_at`
+        # stays put (see META_UPDATED_AT); the write above is what stamped these rows.
         await conn.execute(
             f"""
             UPDATE {fq_table("memory_units")}
@@ -560,7 +574,7 @@ async def retag_document_memories(
             """,
             unit_uuids,
         )
-    return RetagResult(invalidated_observations=invalidated_obs, requeued_units=len(unit_ids))
+    return RetagResult(invalidated_observations=invalidated_obs, requeued_units=len(requeue_ids))
 
 
 #: Matches a `q` search counts and serves. Without a cap the count is a full scan of the bank's text
