@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "hindsight-api-slim"
-version = "1.3.1+nadia.1"
+version = "1.3.1+nadia.2"
 description = "Hindsight: Agent Memory That Learns"
 license = "MIT"
 readme = "README.md"
@@ -40,7 +40,8 @@ dependencies = [
     "httpx>=0.27.0",
     # Core, not an extra: extensions/__init__.py imports extensions/mcp.py, which
     # imports fastmcp at module top, and server.py imports that package on every start.
-    "fastmcp>=3.2.0,<4", # >=3.2.0: SSRF/path traversal, OAuth confused deputy, command injection fixes. <4: 4.x (MCP SDK 2) is untested (#7181)
+    # nadia: lift upstream's <4 cap so the server installs beside Hermes's mcp==2.3.0 + fastmcp 4.x (#7192).
+    "fastmcp>=3.2.0", # >=3.2.0: SSRF/path traversal, OAuth confused deputy, command injection fixes
     "python-dateutil>=2.8.0",
     # Two coupled reasons for these floors — keep all six pins moving together:
     # (1) opentelemetry-exporter-prometheus calls
