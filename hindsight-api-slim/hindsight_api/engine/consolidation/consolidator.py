@@ -68,6 +68,7 @@ from ..memories import StoredMemory, get_memories
 
 # Safe only while memory_engine imports consolidation inside functions, never at module level.
 from ..memory_engine import _CONSOLIDATION_RETRY_BACKOFF_MAX_SECONDS
+from ..metadata_utils import parse_consolidated_scopes
 from ..remote_retry import is_transient_remote_error, status_code_of
 from ..response_models import Budget
 from ..retain import embedding_utils
@@ -997,6 +998,7 @@ class _FactBatchResponse(BaseModel):
         earlier_states: dict[str, str],
         stated_after: Callable[[str, str], bool],
         marked: Callable[[str, str], bool],
+        earlier_state_notes: bool = True,
     ) -> _ConsolidationBatchResponse:
         """The writes this answer stands for.
 
@@ -1010,7 +1012,11 @@ class _FactBatchResponse(BaseModel):
         the whole observation. An unmarked change was written as if the fact were newer: the
         observation keeps its text and only cites the fact. ``earlier_states`` holds the batch's
         facts as such notes (their date and sentence, no words of ours: the observation keeps its
-        own language), in the order they were listed.
+        own language), in the order they were listed. Without ``earlier_state_notes`` a marked
+        change writes no note: the observation keeps its text and cites the fact, which still
+        creates nothing. A scope with a mission of its own asks for that (see
+        :func:`_config_for_scope`): the note is the fact's own sentence, which no model rewrote
+        under that mission, so it would carry what the mission leaves out.
         """
         fact_ids = list(earlier_states)
         notes: dict[str, list[str]] = {}
@@ -1066,9 +1072,12 @@ class _FactBatchResponse(BaseModel):
                     text = base
                 elif later:
                     history = True
-                    notes.setdefault(oid, []).append(f"({earlier_states[f.fact_id]})")
-                    head = heads.setdefault(oid, base)
-                    text = _with_earlier_states(head, notes[oid])
+                    if earlier_state_notes:
+                        notes.setdefault(oid, []).append(f"({earlier_states[f.fact_id]})")
+                        head = heads.setdefault(oid, base)
+                        text = _with_earlier_states(head, notes[oid])
+                    else:
+                        text = base
                 elif not change.text.strip():
                     # A newer fact's change with no new text (#6957): writing the old text would
                     # count the fact consolidated with the observation still stale. The caller
@@ -1470,11 +1479,16 @@ def _config_for_scope(config: Any, fact_tags: list[str]) -> Any:
 
     Safe because each resolved scope gets its own LLM call — see the pass loop's
     ``obs_tags_override`` — so one scope's settings never reach another's call.
+
+    ``own_observations_mission`` says the scope's mission is its strategy's own, not the
+    bank's: such a scope takes no earlier-state note, which is a fact's own sentence and
+    not the model's words under that mission (see ``_FactBatchResponse.to_actions``).
     """
     if config is None:
         return None
     scoped = copy.copy(config)
     strategy = _strategy_for_scope(config, fact_tags)
+    scoped.own_observations_mission = strategy is not None and strategy.observations_mission is not None
     if strategy is not None:
         for name in (
             "observations_mission",
@@ -1665,6 +1679,20 @@ def _latest_time(*values: "datetime | str | None") -> "datetime | None":
     return max(times) if times else None
 
 
+def _stated_time(
+    mentioned_at: "datetime | str | None",
+    occurred_start: "datetime | str | None" = None,
+    occurred_end: "datetime | str | None" = None,
+) -> "datetime | None":
+    """When a fact or observation was stated.
+
+    Uses ``mentioned_at`` whenever present so a future deadline or scheduled event in
+    ``occurred_start`` / ``occurred_end`` is never mistaken for a statement made after newer
+    conversations. Falls back to ``occurred_*`` only when ``mentioned_at`` is absent.
+    """
+    return _as_dt(mentioned_at) or _latest_time(occurred_start, occurred_end)
+
+
 def _merge_min(a: "datetime | str | None", b: "datetime | str | None") -> "datetime | None":
     """SQL ``LEAST(a, COALESCE(b, a))`` in Python: the earlier of two times, ignoring None."""
     a, b = _as_dt(a), _as_dt(b)
@@ -1773,6 +1801,7 @@ async def _fetch_unconsolidated_rows(
             "tags": list(m.tags or []),
             "mentioned_at": m.mentioned_at,
             "observation_scopes": m.observation_scopes,
+            "metadata": m.metadata,
             # Read-time version: the write re-checks it (see _sources_changed_since_read).
             "updated_at": m.updated_at,
         }
@@ -2845,34 +2874,48 @@ async def _process_memory_batch(
     # applies the source-facts token limits a strategy may override.
     config = _config_for_scope(config, fact_tags)
 
+    # Skip memories that are explicitly recorded as already validly consolidated in this
+    # exact scope (via metadata._consolidated_scopes written by scope-selective retag or
+    # surviving-co-source invalidation). Brand-new unconsolidated facts and invalidated
+    # scopes are never listed there, even if another unrelated observation for the same
+    # fact still exists in this scope.
+    target_scope = frozenset(fact_tags)
+    already_covered_ids: set[str] = {
+        str(m["id"]) for m in memories if target_scope in parse_consolidated_scopes(m.get("metadata"))
+    }
+    active_memories = [m for m in memories if str(m["id"]) not in already_covered_ids]
+
     # 1. Parallel recalls — one per fact
     # When obs_tags_override is set, use it as the observation scope for all facts.
     t0 = time.perf_counter()
     observation_scope_tags = obs_tags_override if obs_tags_override is not None else None
-    # Every recall's query vector in ONE embedder call: each recall embedding its own fact
-    # text cost one round trip per fact, up to batch_size × parallelism at once (#5647).
-    # Same texts, same input type, so the vectors are the ones each recall made itself.
-    query_embeddings = await embedding_utils.generate_embeddings_batch(
-        memory_engine.embeddings, [m["text"] for m in memories], input_type="query"
-    )
-    recall_tasks = [
-        _find_related_observations(
-            memory_engine=memory_engine,
-            bank_id=bank_id,
-            query=m["text"],
-            request_context=request_context,
-            tags=observation_scope_tags if observation_scope_tags is not None else (m.get("tags") or []),
-            config=config,
-            query_embedding=query_embedding,
+    if active_memories:
+        # Every recall's query vector in ONE embedder call: each recall embedding its own fact
+        # text cost one round trip per fact, up to batch_size × parallelism at once (#5647).
+        # Same texts, same input type, so the vectors are the ones each recall made itself.
+        query_embeddings = await embedding_utils.generate_embeddings_batch(
+            memory_engine.embeddings, [m["text"] for m in active_memories], input_type="query"
         )
-        for m, query_embedding in zip(memories, query_embeddings, strict=True)
-    ]
-    # A failed recall must fail the batch rather than degrade to "no related
-    # observations": proceeding with an empty candidate set would hide an
-    # existing twin from the LLM and turn an UPDATE into a duplicate CREATE.
-    # The batch's memories stay unconsolidated and are picked up on retry.
-    per_fact_recalls = await _gather_or_cancel(recall_tasks)
-    if perf:
+        recall_tasks = [
+            _find_related_observations(
+                memory_engine=memory_engine,
+                bank_id=bank_id,
+                query=m["text"],
+                request_context=request_context,
+                tags=observation_scope_tags if observation_scope_tags is not None else (m.get("tags") or []),
+                config=config,
+                query_embedding=query_embedding,
+            )
+            for m, query_embedding in zip(active_memories, query_embeddings, strict=True)
+        ]
+        # A failed recall must fail the batch rather than degrade to "no related
+        # observations": proceeding with an empty candidate set would hide an
+        # existing twin from the LLM and turn an UPDATE into a duplicate CREATE.
+        # The batch's memories stay unconsolidated and are picked up on retry.
+        per_fact_recalls = await _gather_or_cancel(recall_tasks)
+    else:
+        per_fact_recalls = []
+    if perf and active_memories:
         perf.record_timing("recall", time.perf_counter() - t0)
 
     # Keep the first observation for each id, in recall order.
@@ -2890,7 +2933,7 @@ async def _process_memory_batch(
     # the bank-wide max_observations_per_scope for scopes matching its tag pattern.
     max_obs = _effective_scope_limit(config, fact_tags)
     remaining_observation_slots: int | None = None
-    if max_obs >= 0 and fact_tags:
+    if active_memories and max_obs >= 0 and fact_tags:
         # max_obs == 0 means "no new observations": there are no slots regardless
         # of the current count, so skip the count query for that case.
         current_count = 0
@@ -2907,14 +2950,14 @@ async def _process_memory_batch(
     # 2c. Triage: restatements and chatter are settled by a typed judgment, not the LLM.
     # The engine is the one this MemoryEngine was given, the same way config is this batch's.
     triage = TriageResult()
-    if (decision_model := triage_model(config, memory_engine.decision_engine_for)) is not None:
+    if active_memories and (decision_model := triage_model(config, memory_engine.decision_engine_for)) is not None:
         triage = await triage_facts(
-            memories,
+            active_memories,
             [list(r.results) for r in per_fact_recalls],
             decision_model,
             mission=(config.observations_mission or "").strip(),
         )
-    llm_memories = [m for m in memories if not triage.settled(str(m["id"]))]
+    llm_memories = [m for m in active_memories if not triage.settled(str(m["id"]))]
 
     # 3. Single LLM call — skipped when triage settled every fact.
     t0 = time.perf_counter()
@@ -2929,7 +2972,7 @@ async def _process_memory_batch(
             max_observations_per_scope=max_obs,
             closest={
                 str(m["id"]): [str(o.id) for o in r.results[:_CLOSEST_SHOWN]]
-                for m, r in zip(memories, per_fact_recalls, strict=True)
+                for m, r in zip(active_memories, per_fact_recalls, strict=True)
             },
         )
         if llm_memories
@@ -3357,7 +3400,13 @@ async def _process_memory_batch(
                     if reaskable_ids:
                         # The complement of the ``no_durable_knowledge`` result below: exactly the
                         # facts the caller re-asks, so none is re-asked already stamped (#7026).
-                        addressed = per_memory_created | per_memory_updated | set(triage.chatter) | set(honored_skips)
+                        addressed = (
+                            per_memory_created
+                            | per_memory_updated
+                            | already_covered_ids
+                            | set(triage.chatter)
+                            | set(honored_skips)
+                        )
                         stamp_ids = [i for i in stamp_ids if str(i) not in reaskable_ids or str(i) in addressed]
                     if stamp_ids:
                         await get_memories().mark_consolidated(
@@ -3385,6 +3434,8 @@ async def _process_memory_batch(
             results.append({"action": "created"})
         elif updated:
             results.append({"action": "updated"})
+        elif mid in already_covered_ids:
+            results.append({"action": "skipped", "reason": "already_consolidated_in_scope"})
         elif mid in triage.chatter:
             results.append({"action": "skipped", "reason": "triage_chatter"})
         elif mid in honored_skips:
@@ -3948,7 +3999,7 @@ def _build_observations_for_llm(
         for key in ("occurred_start", "occurred_end", "mentioned_at"):
             if shown := _prompt_time(getattr(obs, key), tz):
                 obs_data[key] = shown
-        obs_time = _latest_time(obs.occurred_start, obs.occurred_end, obs.mentioned_at)
+        obs_time = _stated_time(obs.mentioned_at, obs.occurred_start, obs.occurred_end)
         if newest_input_fact and obs_time and obs_time > newest_input_fact:
             obs_data["newer_than_input_facts"] = True
         source_memories = []
@@ -4105,9 +4156,9 @@ async def _consolidate_batch_with_llm(
     if config is None:
         raise ValueError("config is required for _consolidate_batch_with_llm")
     tz = bank_timezone(config)
-    obs_time = {str(o.id): _latest_time(o.occurred_start, o.occurred_end, o.mentioned_at) for o in union_observations}
+    obs_time = {str(o.id): _stated_time(o.mentioned_at, o.occurred_start, o.occurred_end) for o in union_observations}
     fact_time = {
-        str(m["id"]): _latest_time(m.get("occurred_start"), m.get("occurred_end"), m.get("mentioned_at"))
+        str(m["id"]): _stated_time(m.get("mentioned_at"), m.get("occurred_start"), m.get("occurred_end"))
         for m in memories
     }
     # Oldest first, so a later fact reads as the change it is (prompt TIME section).
@@ -4145,10 +4196,7 @@ async def _consolidate_batch_with_llm(
         ]
 
     if union_observations:
-        newest_input_fact = _latest_time(
-            *(m.get(key) for m in memories for key in ("occurred_start", "occurred_end", "mentioned_at"))
-        )
-        obs_list = _build_observations_for_llm(union_observations, union_source_facts, newest_input_fact, tz)
+        obs_list = _build_observations_for_llm(union_observations, union_source_facts, newest_fact, tz)
         for o in obs_list:
             o["id"] = _short(str(o["id"]))
         # One observation per line, no indentation: the pool is nearly all of a batch's
@@ -4275,8 +4323,11 @@ async def _consolidate_batch_with_llm(
                 },
                 stated_after,
                 # What the prompt marked: a fact's closest observations, and those newer than every fact.
-                lambda fid, oid: oid in (closest or {}).get(fid, ())
-                or bool(newest_fact and (ot := obs_time.get(oid)) and ot > newest_fact),
+                lambda fid, oid: (
+                    oid in (closest or {}).get(fid, ())
+                    or bool(newest_fact and (ot := obs_time.get(oid)) and ot > newest_fact)
+                ),
+                earlier_state_notes=not getattr(config, "own_observations_mission", False),
             )
             creates = response.creates
             # The answer's schema carries no cap on new observations: enforce the scope's here.

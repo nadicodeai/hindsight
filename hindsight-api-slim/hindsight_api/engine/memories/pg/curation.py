@@ -21,6 +21,7 @@ import json
 from datetime import datetime
 from typing import Any
 
+from ...metadata_utils import strip_internal_metadata
 from ...search.tags import (
     TagGroup,
     TagsMatch,
@@ -239,7 +240,7 @@ async def list_memory_units(
         SELECT id, text, event_date, context, fact_type, document_id,
                mentioned_at, occurred_start, occurred_end, chunk_id, proof_count,
                tags, metadata, consolidated_at, consolidation_failed_at, edited_at,
-               updated_at, source_memory_ids, {curation_cols}
+               updated_at, created_at, source_memory_ids, {curation_cols}
         FROM {source_table}
         {where_clause}
         ORDER BY {window.order_by or "mentioned_at DESC NULLS LAST, created_at DESC, id"}
@@ -291,11 +292,14 @@ async def list_memory_units(
                 "mentioned_at": row["mentioned_at"].isoformat() if row["mentioned_at"] else None,
                 "occurred_start": row["occurred_start"].isoformat() if row["occurred_start"] else None,
                 "occurred_end": row["occurred_end"].isoformat() if row["occurred_end"] else None,
+                "created_at": row["created_at"].isoformat() if row["created_at"] else None,
                 "entities": ", ".join(entities) if entities else "",
                 "chunk_id": row["chunk_id"] if row["chunk_id"] else None,
                 "proof_count": row["proof_count"] if row["proof_count"] is not None else 1,
                 "tags": list(row["tags"]) if row["tags"] else [],
-                "metadata": conn.parse_json(row["metadata"]) if row["metadata"] is not None else {},
+                "metadata": strip_internal_metadata(conn.parse_json(row["metadata"]))
+                if row["metadata"] is not None
+                else {},
                 "consolidated_at": row["consolidated_at"].isoformat() if row["consolidated_at"] else None,
                 "consolidation_failed_at": (
                     row["consolidation_failed_at"].isoformat() if row["consolidation_failed_at"] else None
@@ -380,7 +384,7 @@ async def get_memory_unit(*, conn, ops, fq_table, bank_id: str, unit_id: str) ->
         "document_id": row["document_id"] if row["document_id"] else None,
         "chunk_id": str(row["chunk_id"]) if row["chunk_id"] else None,
         "tags": row["tags"] if row["tags"] else [],
-        "metadata": conn.parse_json(row["metadata"]) if row["metadata"] is not None else {},
+        "metadata": strip_internal_metadata(conn.parse_json(row["metadata"])) if row["metadata"] is not None else {},
         "observation_scopes": (
             conn.parse_json(row["observation_scopes"]) if row["observation_scopes"] is not None else None
         ),

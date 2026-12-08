@@ -643,9 +643,16 @@ class PostgresMemories(MemoriesExtension):
             conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, unit_ids=unit_ids
         )
 
-    async def delete_stale_observations(self, *, conn, ops, fq_table, bank_id: str, fact_ids: list) -> int:
+    async def delete_stale_observations(
+        self, *, conn, ops, fq_table, bank_id: str, fact_ids: list, keep_scopes_by_fact=None
+    ) -> int:
         return await writes.delete_stale_observations(
-            conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, fact_ids=fact_ids
+            conn=conn,
+            ops=ops,
+            fq_table=fq_store_table,
+            bank_id=bank_id,
+            fact_ids=fact_ids,
+            keep_scopes_by_fact=keep_scopes_by_fact,
         )
 
     # ------------------------------------------------------------------ curation reads

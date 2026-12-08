@@ -492,10 +492,19 @@ async def mark_consolidated(
     guard = "" if when is not None else " AND fact_type IN ('experience', 'world')"
     # A fact that consolidates (or is requeued) starts its outage count over.
     reset = "" if failed else ", consolidation_outage_failures = NULL, consolidation_outage_at = NULL"
+    is_oracle = getattr(conn, "backend_type", None) == "oracle"
+    clear_scopes_sql = ""
+    if not is_oracle and not failed:
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes_sql = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"""
         UPDATE {fq_table("memory_units")}
-        SET {column} = $1{reset}
+        SET {column} = $1{reset}{clear_scopes_sql}
         WHERE bank_id = $2 AND id = ANY($3::uuid[]){guard}
         """,
         when,

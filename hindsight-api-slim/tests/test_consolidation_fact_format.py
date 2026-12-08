@@ -112,6 +112,22 @@ def test_an_older_fact_only_adds_the_earlier_state_and_creates_nothing() -> None
     assert actions.creates == []
 
 
+def test_an_older_fact_writes_no_note_where_the_scope_takes_none() -> None:
+    answer = _answer(
+        {
+            "fact_id": "f1",
+            "kind": "lasting",
+            "existing": [_change("o-fav", "changes", "Until it was removed, React.")],
+            "adds": "yes",
+            "new": ["The user's favorite framework is React."],
+        }
+    )
+    texts = {"f1": "f1: Fact f1 says so"}
+    actions = answer.to_actions(POOL, texts, lambda f, o: True, lambda f, o: True, earlier_state_notes=False)
+    assert [(u.text, u.source_fact_ids) for u in actions.updates] == [(POOL["o-fav"], ["f1"])]
+    assert actions.creates == []
+
+
 def test_two_older_facts_both_land_as_earlier_states() -> None:
     actions = _actions(
         _answer(
@@ -478,6 +494,53 @@ async def test_an_earlier_state_note_is_dated_in_the_bank_zone() -> None:
     assert [u.text for u in result.updates] == [
         "The team deploys on Thursdays. (2026-11-10 00:30: The team deploys on Tuesdays.)"
     ]
+
+
+async def test_a_scope_with_its_own_mission_keeps_an_older_facts_sentence_out_of_its_observation() -> None:
+    day = datetime(2026, 10, 20, tzinfo=timezone.utc)
+    away = SimpleNamespace(
+        id="o-away",
+        text="Marta is away from 10 January.",
+        occurred_start=None,
+        occurred_end=None,
+        mentioned_at=day,
+        source_fact_ids=[],
+    )
+
+    class _LLM:
+        async def call(self, **kwargs: Any) -> Any:
+            answer = {
+                "facts": [
+                    {
+                        "fact_id": "F1",
+                        "kind": "lasting",
+                        "existing": [{"observation_id": "O1", "effect": "changes", "text": ""}],
+                        "adds": "no",
+                    },
+                ]
+            }
+            return LLMCallResult(content=kwargs["response_format"].model_validate(answer))
+
+    def config(own: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            llm_output_language=None,
+            observations_mission="Leave out why a person is away.",
+            own_observations_mission=own,
+            consolidation_max_attempts=1,
+            consolidation_llm_max_retries=None,
+            llm_temperature_consolidation=0.0,
+            llm_strict_schema_consolidation=False,
+            consolidation_max_completion_tokens=None,
+        )
+
+    older = [{"id": "f-old", "text": "Marta is off for surgery.", "mentioned_at": day.replace(day=1)}]
+
+    for own, kept in ((True, away.text), (False, f"{away.text} (2026-10-01 00:00: Marta is off for surgery.)")):
+        result = await _consolidate_batch_with_llm(
+            _LLM(), older, [away], {}, config(own), closest={"f-old": ["o-away"]}
+        )
+        assert [(u.text, u.source_fact_ids) for u in result.updates] == [(kept, ["f-old"])]
+        assert result.creates == []
 
 
 async def test_a_reply_in_the_wrong_shape_is_asked_again_with_its_errors() -> None:

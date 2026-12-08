@@ -2918,7 +2918,9 @@ class MemoriesExtension(Extension, ABC):
         """Observations consolidated from any of ``unit_ids``."""
 
     @abstractmethod
-    async def delete_stale_observations(self, *, conn, ops, fq_table, bank_id: str, fact_ids: list) -> int:
+    async def delete_stale_observations(
+        self, *, conn, ops, fq_table, bank_id: str, fact_ids: list, keep_scopes_by_fact=None
+    ) -> int:
         """Delete observations built on ``fact_ids`` and requeue surviving sources.
 
         Returns how many observations were removed. Called whenever facts are
@@ -3389,22 +3391,23 @@ class MemoriesExtension(Extension, ABC):
         _doc_units = await self.scan_all_memories(
             conn=conn, fq_table=fq_table, bank_id=bank_id, document_id=document_id
         )
-        from ..consolidation.consolidator import write_scopes_changed
+        from ..consolidation.consolidator import _resolve_write_scopes
 
-        # Only the memories whose observation scopes actually move (#5593). Decided BEFORE the
-        # patch below: a store may hand back live records that the patch then rewrites.
-        _src_ids: list[str] = []
+        # Only invalidate observations whose scope tag set is no longer among a moved unit's
+        # new write scopes, and only requeue units that gained a new write scope.
+        _requeue_ids: list[str] = []
+        _keep_scopes_by_fact: dict[str, set[frozenset[str]]] = {}
         for m in _doc_units:
             if m.fact_type not in ("experience", "world"):
                 continue
             _new_scopes = rescoped(m.observation_scopes)
-            if write_scopes_changed(
-                m.tags,
-                m.observation_scopes,
-                retagged(m.tags),
-                m.observation_scopes if _new_scopes is None else _new_scopes,
-            ):
-                _src_ids.append(m.unit_id)
+            _final_scopes = m.observation_scopes if _new_scopes is None else _new_scopes
+            _old_set = set(_resolve_write_scopes({"tags": m.tags, "observation_scopes": m.observation_scopes}))
+            _new_set = set(_resolve_write_scopes({"tags": retagged(m.tags), "observation_scopes": _final_scopes}))
+            if _old_set - _new_set:
+                _keep_scopes_by_fact[m.unit_id] = _old_set & _new_set
+            if _new_set - _old_set:
+                _requeue_ids.append(m.unit_id)
         if _doc_units:
             _patches = []
             for m in _doc_units:
@@ -3416,16 +3419,20 @@ class MemoriesExtension(Extension, ABC):
                     _patches.append(_patch)
             if _patches:
                 await self.update_memories(bank_id, _patches)
-        if _src_ids:
+        if _keep_scopes_by_fact:
             invalidated_obs = await self.delete_stale_observations(
-                conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, fact_ids=_src_ids
+                conn=conn,
+                ops=ops,
+                fq_table=fq_table,
+                bank_id=bank_id,
+                fact_ids=list(_keep_scopes_by_fact.keys()),
+                keep_scopes_by_fact=_keep_scopes_by_fact,
             )
-            # Every memory that moved, whether or not an observation went: it was consolidated
-            # under scopes it no longer writes to, and one that produced no observation there
-            # still has to be tried in its new scope (#5309). The same rule a re-retain follows
-            # (update_memory_units_metadata_and_tags); a memory that did not move is not here.
-            await self.mark_consolidated(conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=_src_ids, when=None)
-        return RetagResult(invalidated_observations=invalidated_obs, requeued_units=len(_src_ids))
+        if _requeue_ids:
+            await self.mark_consolidated(
+                conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=_requeue_ids, when=None
+            )
+        return RetagResult(invalidated_observations=invalidated_obs, requeued_units=len(_requeue_ids))
 
     async def list_documents_page(
         self,
@@ -3906,7 +3913,7 @@ class MemoriesExtension(Extension, ABC):
         observation scoping. ``final_tags`` maps a memory's current tags to the ones it ends with
         (the document tags, plus the label projection it already carries)."""
         from ..consolidation.consolidator import write_scopes_changed
-        from ..metadata_utils import drop_null_values
+        from ..metadata_utils import drop_null_values, strip_internal_metadata
 
         units = await self.scan_all_memories(conn=conn, fq_table=fq_table, bank_id=bank_id, document_id=document_id)
         # Metadata too, not just tags: a survivor left carrying the PREVIOUS retain's metadata is
@@ -3939,7 +3946,7 @@ class MemoriesExtension(Extension, ABC):
             for m in units
             # As sets, like the Postgres relabel: tag order is not a label change (#6591).
             if set(m.tags or []) != set(new_tags_by_unit[m.unit_id])
-            or (m.metadata or {}) != new_metadata
+            or strip_internal_metadata(m.metadata) != new_metadata
             or m.observation_scopes != observation_scopes
         ]
         # Against the tags the unit will actually END with, not the document's: a survivor
