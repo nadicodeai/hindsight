@@ -145,3 +145,37 @@ def test_falls_back_in_process_when_the_child_cannot_start(monkeypatch, caplog):
     assert isinstance(a._parser, Parser)
     assert "running the model in-process" in caplog.text
     assert _days(a, "what happened yesterday") == ("2026-11-17", "2026-11-17")
+
+
+def test_worker_strips_credentials_and_passes_create_no_window_on_windows(monkeypatch):
+    import subprocess
+
+    monkeypatch.setenv("HINDSIGHT_API_LLM_API_KEY", "secret-llm-key")
+    monkeypatch.setenv("HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY", "secret-embed-key")
+    monkeypatch.setenv("HINDSIGHT_API_DATABASE_URL", "postgresql://user:pw@127.0.0.1/memory")
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    captured: dict[str, object] = {}
+    real_popen = subprocess.Popen
+
+    def spy_popen(cmd, **kwargs):
+        captured["env"] = dict(kwargs.get("env") or {})
+        captured["creationflags"] = kwargs.get("creationflags")
+        kwargs.pop("creationflags", None)
+        return real_popen(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", spy_popen)
+    a = Text2DateQueryAnalyzer()
+    try:
+        a.load()
+        assert captured["creationflags"] == 0x08000000
+        child_env = captured["env"]
+        assert isinstance(child_env, dict)
+        assert not any(k.startswith("HINDSIGHT_") for k in child_env)
+        assert "HINDSIGHT_API_LLM_API_KEY" not in child_env
+        assert "HINDSIGHT_API_DATABASE_URL" not in child_env
+        assert child_env["OPENBLAS_NUM_THREADS"] == "1"
+        assert _days(a, "what happened yesterday") == ("2026-11-17", "2026-11-17")
+    finally:
+        if hasattr(a._parser, "close"):
+            a._parser.close()

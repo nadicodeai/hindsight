@@ -6,9 +6,12 @@ structured information like temporal constraints.
 """
 
 import logging
+import os
 import re
+import subprocess
 import threading
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from datetime import UTC, datetime, time, timedelta
 from typing import TYPE_CHECKING, Any, cast
 
@@ -278,6 +281,46 @@ class QueryAnalyzer(ABC):
         pass
 
 
+_WORKER_ENV_KEYS = frozenset(
+    {
+        "APPDATA",
+        "COMSPEC",
+        "HOME",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LD_LIBRARY_PATH",
+        "LOCALAPPDATA",
+        "PATH",
+        "PATHEXT",
+        "PROGRAMDATA",
+        "PYTHONHOME",
+        "PYTHONIOENCODING",
+        "PYTHONPATH",
+        "PYTHONUTF8",
+        "SYSTEMDRIVE",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "TZ",
+        "USERPROFILE",
+        "VIRTUAL_ENV",
+        "WINDIR",
+    }
+)
+
+
+def _isolated_worker_env(environ: Mapping[str, str], one_thread: Mapping[str, str]) -> dict[str, str]:
+    env = {
+        key: value
+        for key, value in environ.items()
+        if key.upper() in _WORKER_ENV_KEYS or key.upper().startswith("LC_")
+    }
+    env.update(one_thread)
+    return env
+
+
 class Text2DateQueryAnalyzer(QueryAnalyzer):
     """
     Query analyzer using text2date: a small model that reads the dates in a query, in 16 languages,
@@ -307,8 +350,33 @@ class Text2DateQueryAnalyzer(QueryAnalyzer):
             if self._parser is not None:
                 return
             from text2date import Parser, ProcessParser
+            from text2date.worker import ONE_THREAD, _readline
 
-            parser = ProcessParser()
+            class _IsolatedProcessParser(ProcessParser):
+                def _start(self) -> subprocess.Popen:
+                    kwargs: dict[str, Any] = {
+                        "stdin": subprocess.PIPE,
+                        "stdout": subprocess.PIPE,
+                        "text": True,
+                        "encoding": "utf-8",
+                        "bufsize": 1,
+                        "env": _isolated_worker_env(os.environ, ONE_THREAD),
+                    }
+                    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                    if creationflags:
+                        kwargs["creationflags"] = creationflags
+                    proc = subprocess.Popen(self._cmd, **kwargs)
+                    try:
+                        ready = _readline(proc, self._start_timeout).strip()
+                    except TimeoutError:
+                        raise RuntimeError(f"text2date worker did not start in {self._start_timeout} s") from None
+                    if ready != "ready":
+                        proc.kill()
+                        proc.wait()
+                        raise RuntimeError("text2date worker failed to start (its error is on stderr)")
+                    return proc
+
+            parser = _IsolatedProcessParser()
             try:
                 parser.load()
             except (OSError, RuntimeError) as e:
