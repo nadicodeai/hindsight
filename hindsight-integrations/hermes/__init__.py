@@ -212,9 +212,6 @@ _RECALL_SELECTION_NOTE = (
     "tell and how): before you calculate, draft or send, look for one with long_term_memory_search. For everything "
     "memory holds on one customer, supplier, order or person, read its subject with long_term_memory_subject."
 )
-# Follows it in a cron job: Hermes withholds the memory tools from one whose enabled_toolsets has no
-# "memory" and still prefetches for it, and the provider is not told which kind it serves.
-_RECALL_WITHOUT_TOOLS_NOTE = " If you do not have those two tools in this run, work from the selection as it is."
 
 
 def _plugin_version() -> str:
@@ -2931,7 +2928,6 @@ class HindsightMemoryProvider(MemoryProvider):
             "# Nadia long-term memory (persistent cross-session context)\n"
             "Use this as prior conversational context. Company rules and Brain files outrank recalled memory when they disagree."
             + ("" if self._memory_mode == "context" else _RECALL_SELECTION_NOTE)
-            + (_RECALL_WITHOUT_TOOLS_NOTE if self._memory_mode != "context" and self._agent_context == "cron" else "")
             if getattr(self, "_audience", False)
             else "# Nadia long-term memory (persistent cross-session context)\n"
             "Use this to answer questions about the user and prior sessions. "

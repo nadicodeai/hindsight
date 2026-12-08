@@ -1156,7 +1156,7 @@ def test_audience_recall_deduplicates_identical_lines_within_one_bank_and_sends_
     assert "Brain files outrank" in block
 
 
-def test_audience_block_names_the_search_for_a_standing_rule_and_a_cron_job_is_told_what_to_do_without_the_tools(provider):
+def test_audience_block_names_the_search_for_a_standing_rule_in_a_chat_and_in_a_cron_job_alike(provider):
     from conftest import FakeClient
 
     def block(config: dict, **session) -> str:
@@ -1165,21 +1165,17 @@ def test_audience_block_names_the_search_for_a_standing_rule_and_a_cron_job_is_t
         return instance.prefetch("how many kilos of bar for 5,000 spacers")
 
     searching = "before you calculate, draft or send, look for one with long_term_memory_search"
-    without = "If you do not have those two tools in this run, work from the selection as it is."
     in_a_chat = block(AUDIENCES)
     assert "Brain files outrank" in in_a_chat
     assert searching in in_a_chat
     assert "read its subject with long_term_memory_subject" in in_a_chat
-    assert without not in in_a_chat
     context_only = block({**AUDIENCES, "memory_mode": "context"})
     assert "Brain files outrank" in context_only
     assert "long_term_memory" not in context_only
     scheduled = block({**AUDIENCES, "recall_cron": True}, platform="cron", agent_context="cron")
-    assert searching in scheduled
-    assert without in scheduled
+    assert scheduled == in_a_chat
     scheduled_context_only = block({**AUDIENCES, "recall_cron": True, "memory_mode": "context"}, platform="cron", agent_context="cron")
     assert "long_term_memory" not in scheduled_context_only
-    assert without not in scheduled_context_only
     assert "long_term_memory" not in block({})
 
 
