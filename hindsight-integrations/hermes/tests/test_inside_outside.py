@@ -1156,6 +1156,24 @@ def test_audience_recall_deduplicates_identical_lines_within_one_bank_and_sends_
     assert "Brain files outrank" in block
 
 
+def test_audience_block_names_the_search_for_a_standing_rule_only_while_she_has_her_memory_tools(provider):
+    from conftest import FakeClient
+
+    def block(config: dict) -> str:
+        told = FakeClient(recall_texts=["Rossi Srl pays 60 days DFFM."])
+        instance, _ = provider({"recall_sync": True, **config}, platform="desktop", client=told)
+        return instance.prefetch("how many kilos of bar for 5,000 spacers")
+
+    with_tools = block(AUDIENCES)
+    assert "Brain files outrank" in with_tools
+    assert "before you calculate, draft or send, look for one with long_term_memory_search" in with_tools
+    assert "read its subject with long_term_memory_subject" in with_tools
+    without_tools = block({**AUDIENCES, "memory_mode": "context"})
+    assert "Brain files outrank" in without_tools
+    assert "long_term_memory" not in without_tools
+    assert "long_term_memory" not in block({})
+
+
 def test_person_scoped_window_alveare_and_channel_share_one_audience_and_adopted_ids(
     provider, open_channels, monkeypatch
 ):

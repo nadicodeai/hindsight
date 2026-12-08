@@ -202,6 +202,16 @@ _RECALL_FAILED_NOTE = (
     "Memory lookup failed this turn, so context from earlier sessions is missing. Don't conclude "
     "the user never told you something just because it is not here."
 )
+# Appended to the audience block's header while the agent has her memory tools. The block is picked
+# by likeness to the message, so a standing rule on how a job is done ("always add 6% scrap to bar
+# material") can be missing from it when a colleague later gives the job ("how many kilos for 5,000
+# spacers?"), and without this she answered from the block and never searched.
+_RECALL_SELECTION_NOTE = (
+    " This is a selection of what memory holds on the message, cut to size. It can leave out a standing rule on how "
+    "this kind of job is done here (how a quantity or a price is worked out, what a document must carry, whom to "
+    "tell and how): before you calculate, draft or send, look for one with long_term_memory_search. For everything "
+    "memory holds on one customer, supplier, order or person, read its subject with long_term_memory_subject."
+)
 
 
 def _plugin_version() -> str:
@@ -2917,6 +2927,7 @@ class HindsightMemoryProvider(MemoryProvider):
         default_preamble = (
             "# Nadia long-term memory (persistent cross-session context)\n"
             "Use this as prior conversational context. Company rules and Brain files outrank recalled memory when they disagree."
+            + ("" if self._memory_mode == "context" else _RECALL_SELECTION_NOTE)
             if getattr(self, "_audience", False)
             else "# Nadia long-term memory (persistent cross-session context)\n"
             "Use this to answer questions about the user and prior sessions. "
