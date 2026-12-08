@@ -1751,9 +1751,7 @@ class TestScopeSelectiveRetagAndBatchedConsolidation:
                 await conn.execute(
                     "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:person:alice"], obs_alice
                 )
-                await conn.execute(
-                    "UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:company"], obs_company
-                )
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:company"], obs_company)
 
             with patch.object(memory, "submit_async_consolidation", new=AsyncMock()) as mock_consolidate:
                 await memory.update_document(
@@ -1834,5 +1832,670 @@ class TestScopeSelectiveRetagAndBatchedConsolidation:
             obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
             scopes = sorted(tuple(sorted(o["tags"])) for o in obs["items"])
             assert scopes == [("audience:company",), ("audience:person:alice",)]
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    def test_consolidated_scopes_metadata_helpers(self):
+        """Unit tests for `_consolidated_scopes` encoding, decoding, and public read stripping."""
+        from hindsight_api.engine.metadata_utils import (
+            CONSOLIDATED_SCOPES_KEY,
+            as_string_metadata,
+            parse_consolidated_scopes,
+            strip_internal_metadata,
+            with_consolidated_scopes,
+        )
+
+        # Empty scope set strips the key; untagged scope frozenset() encodes as [[]] and survives.
+        assert with_consolidated_scopes({"source": "doc"}, set()) == {"source": "doc"}
+        assert with_consolidated_scopes({"source": "doc", CONSOLIDATED_SCOPES_KEY: [["a"]]}, set()) == {"source": "doc"}
+        untagged_meta = with_consolidated_scopes({"source": "doc"}, {frozenset()})
+        assert untagged_meta == {"source": "doc", CONSOLIDATED_SCOPES_KEY: [[]]}
+        assert parse_consolidated_scopes(untagged_meta) == {frozenset()}
+        assert parse_consolidated_scopes({"source": "doc"}) == set()
+        assert parse_consolidated_scopes("null") == set()
+        assert parse_consolidated_scopes(None) == set()
+
+        multi_meta = with_consolidated_scopes({"k": "v"}, {frozenset({"b", "a"}), frozenset({"x"})})
+        assert multi_meta[CONSOLIDATED_SCOPES_KEY] == [["a", "b"], ["x"]]
+        assert parse_consolidated_scopes(multi_meta) == {frozenset({"a", "b"}), frozenset({"x"})}
+
+        # Public read helpers never leak internal keys.
+        assert strip_internal_metadata(multi_meta) == {"k": "v"}
+        assert as_string_metadata(multi_meta) == {"k": "v"}
+        assert as_string_metadata({CONSOLIDATED_SCOPES_KEY: [["x"]]}) == {}
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_cosource_rebuilds_deleted_observation_when_sibling_observation_survives_in_same_scope(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        """Regression test for F8: O1(A, B) + O2(B) both in scope:X, remove scope:X from A.
+
+        Deleting O1 leaves O2(B) intact in scope:X and requeues surviving co-source B.
+        Consolidation MUST still pass B to the LLM for scope:X (not skip B because O2 exists)
+        so B's O1-only detail is reconstructed while O2 is preserved, and must clear
+        `_consolidated_scopes` when marking B consolidated.
+        """
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        bank_id = f"test-f8-cosource-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_a = f"doc-a-{uuid.uuid4().hex[:8]}"
+                doc_b = f"doc-b-{uuid.uuid4().hex[:8]}"
+                ids_a = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_a, [("Fact A: Acme Q1 discount is 12%.", "world")]
+                )
+                ids_b = await _insert_document_with_memories(
+                    memory,
+                    conn,
+                    bank_id,
+                    doc_b,
+                    [("Fact B: Acme requires PO numbers and ships from Milan.", "world")],
+                )
+                fact_a, fact_b = ids_a[0], ids_b[0]
+
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:X"],
+                    doc_a,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:X"],
+                    doc_b,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["scope:X"],
+                    json.dumps([["scope:X"]]),
+                    fact_a,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2, metadata = $3 WHERE id = $4",
+                    ["scope:X"],
+                    json.dumps([["scope:X"]]),
+                    json.dumps({"origin": "doc_b"}),
+                    fact_b,
+                )
+
+                # O1 cites BOTH A and B in scope:X; O2 cites ONLY B in the SAME scope:X.
+                obs_o1 = await _insert_observation(
+                    memory, conn, bank_id, "Acme gives 12% discount and requires PO numbers.", [fact_a, fact_b]
+                )
+                obs_o2 = await _insert_observation(memory, conn, bank_id, "Acme ships from Milan.", [fact_b])
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], obs_o1)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], obs_o2)
+
+            # Remove scope:X from doc_a (pure removal -> moves to scope:Z).
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_a,
+                    bank_id,
+                    tags=["scope:Z"],
+                    observation_scopes=[["scope:Z"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                remaining_obs = await _get_observation_ids(conn, bank_id)
+                assert str(obs_o1) not in remaining_obs, "O1 must be deleted when A leaves scope:X"
+                assert str(obs_o2) in remaining_obs, "O2 (supported only by B) must survive"
+                assert await _get_consolidated_at(conn, fact_b, bank_id) is None
+                raw_meta_b = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_b) or "{}"
+                )
+                assert CONSOLIDATED_SCOPES_KEY not in (raw_meta_b or {})
+                assert (raw_meta_b or {}).get("origin") == "doc_b"
+
+            # Verify public reads do not leak internal metadata keys and preserve user metadata.
+            unit_b = await memory.get_memory_unit(bank_id, str(fact_b), request_context=request_context)
+            assert unit_b is not None
+            assert unit_b["metadata"] == {"origin": "doc_b"}
+
+            llm_calls: list[list[str]] = []
+
+            async def fake_llm(**kwargs):
+                ids = [str(m["id"]) for m in kwargs["memories"]]
+                llm_calls.append(ids)
+                if str(fact_b) in ids:
+                    return C._BatchLLMResult(
+                        creates=[
+                            C._CreateAction(
+                                text="Acme requires PO numbers.",
+                                source_fact_ids=[str(fact_b)],
+                            )
+                        ]
+                    )
+                return C._BatchLLMResult(
+                    creates=[
+                        C._CreateAction(
+                            text="Acme Q1 discount is 12%.",
+                            source_fact_ids=[str(fact_a)],
+                        )
+                    ]
+                )
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            assert any(str(fact_b) in call for call in llm_calls), (
+                f"Surviving co-source B must be passed to the LLM for scope:X despite O2(B); got {llm_calls}"
+            )
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            scope_x_texts = sorted(o["text"] for o in obs["items"] if sorted(o["tags"]) == ["scope:X"])
+            assert scope_x_texts == ["Acme requires PO numbers.", "Acme ships from Milan."]
+
+            async with pool.acquire() as conn:
+                assert await _get_consolidated_at(conn, fact_b, bank_id) is not None
+                raw_meta_after = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_b) or "{}"
+                )
+                assert raw_meta_after == {"origin": "doc_b"}
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_multiscope_cosource_rebuilds_invalidated_scope_and_skips_untouched_scope(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        """Surviving co-source B in {scope:X, scope:Y}: X invalidated (with O2(B) still in X), Y untouched.
+
+        B must run in scope:X, skip scope:Y without redundant LLM call, hide `_consolidated_scopes`
+        from recall/curation APIs while pending, and clear `_consolidated_scopes` once consolidated.
+        """
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        bank_id = f"test-multi-cosource-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_a = f"doc-a-{uuid.uuid4().hex[:8]}"
+                doc_b = f"doc-b-{uuid.uuid4().hex[:8]}"
+                ids_a = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_a, [("Fact A in X and Z.", "world")]
+                )
+                ids_b = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_b, [("Fact B shared across X and Y.", "world")]
+                )
+                fact_a, fact_b = ids_a[0], ids_b[0]
+
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:X", "scope:Z"],
+                    doc_a,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:X", "scope:Y"],
+                    doc_b,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["scope:X", "scope:Z"],
+                    json.dumps([["scope:X"], ["scope:Z"]]),
+                    fact_a,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2, metadata = $3 WHERE id = $4",
+                    ["scope:X", "scope:Y"],
+                    json.dumps([["scope:X"], ["scope:Y"]]),
+                    json.dumps({"owner": "ops"}),
+                    fact_b,
+                )
+
+                obs_x_shared = await _insert_observation(memory, conn, bank_id, "Shared X obs.", [fact_a, fact_b])
+                obs_x_b_only = await _insert_observation(memory, conn, bank_id, "Distinct B-only X obs.", [fact_b])
+                obs_y_b = await _insert_observation(memory, conn, bank_id, "Untouched Y obs.", [fact_b])
+                obs_z_a = await _insert_observation(memory, conn, bank_id, "Untouched Z obs.", [fact_a])
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], obs_x_shared)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], obs_x_b_only)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:Y"], obs_y_b)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:Z"], obs_z_a)
+
+            # Pure removal of scope:X from doc_a (keeps scope:Z -> A stays consolidated).
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_a,
+                    bank_id,
+                    tags=["scope:Z"],
+                    observation_scopes=[["scope:Z"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                remaining_obs = await _get_observation_ids(conn, bank_id)
+                assert str(obs_x_shared) not in remaining_obs
+                assert str(obs_x_b_only) in remaining_obs
+                assert str(obs_y_b) in remaining_obs
+                assert str(obs_z_a) in remaining_obs
+                assert await _get_consolidated_at(conn, fact_a, bank_id) is not None
+                assert await _get_consolidated_at(conn, fact_b, bank_id) is None
+                raw_meta_b = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_b) or "{}"
+                )
+                assert raw_meta_b == {"owner": "ops", CONSOLIDATED_SCOPES_KEY: [["scope:Y"]]}
+
+            # Public curation and recall surfaces must never expose `_consolidated_scopes`.
+            unit_b = await memory.get_memory_unit(bank_id, str(fact_b), request_context=request_context)
+            assert unit_b is not None
+            assert unit_b["metadata"] == {"owner": "ops"}
+            listed = await memory.list_memory_units(bank_id, fact_type="world", request_context=request_context)
+            listed_b = next(i for i in listed["items"] if i["id"] == str(fact_b))
+            assert listed_b["metadata"] == {"owner": "ops"}
+            recalled = await memory.recall_async(
+                bank_id=bank_id,
+                query="Fact B shared across X and Y",
+                fact_type=["world"],
+                request_context=request_context,
+            )
+            recalled_b = next((r for r in recalled.results if r.id == str(fact_b)), None)
+            assert recalled_b is not None
+            assert recalled_b.metadata == {"owner": "ops"}
+
+            llm_calls: list[list[str]] = []
+
+            async def fake_llm(**kwargs):
+                llm_calls.append([str(m["id"]) for m in kwargs["memories"]])
+                return C._BatchLLMResult(
+                    creates=[
+                        C._CreateAction(
+                            text="Rebuilt B detail in X.",
+                            source_fact_ids=[str(fact_b)],
+                        )
+                    ]
+                )
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            # Exactly 1 LLM call for B (scope:X only; scope:Y skipped, A never requeued).
+            assert llm_calls == [[str(fact_b)]]
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            by_scope: dict[tuple[str, ...], list[str]] = {}
+            for o in obs["items"]:
+                by_scope.setdefault(tuple(sorted(o["tags"])), []).append(o["text"])
+            assert sorted(by_scope[("scope:X",)]) == ["Distinct B-only X obs.", "Rebuilt B detail in X."]
+            assert by_scope[("scope:Y",)] == ["Untouched Y obs."]
+            assert by_scope[("scope:Z",)] == ["Untouched Z obs."]
+
+            async with pool.acquire() as conn:
+                assert await _get_consolidated_at(conn, fact_b, bank_id) is not None
+                raw_meta_after = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_b) or "{}"
+                )
+                assert raw_meta_after == {"owner": "ops"}
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_multiple_invalidated_scopes_removed_for_same_cosource_in_one_retag(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        """One retag invalidating O1(A,B) in X and O2(A,B) in Y removes BOTH X and Y from B."""
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        bank_id = f"test-multi-inv-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_a = f"doc-a-{uuid.uuid4().hex[:8]}"
+                doc_b = f"doc-b-{uuid.uuid4().hex[:8]}"
+                ids_a = await _insert_document_with_memories(memory, conn, bank_id, doc_a, [("Fact A.", "world")])
+                ids_b = await _insert_document_with_memories(memory, conn, bank_id, doc_b, [("Fact B.", "world")])
+                fact_a, fact_b = ids_a[0], ids_b[0]
+
+                for doc_id, fid, scopes in [
+                    (doc_a, fact_a, [["scope:X"], ["scope:Y"], ["scope:W"]]),
+                    (doc_b, fact_b, [["scope:X"], ["scope:Y"], ["scope:Z"]]),
+                ]:
+                    flat = [s[0] for s in scopes]
+                    await conn.execute(
+                        "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3", flat, doc_id, bank_id
+                    )
+                    await conn.execute(
+                        "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                        flat,
+                        json.dumps(scopes),
+                        fid,
+                    )
+
+                o_x = await _insert_observation(memory, conn, bank_id, "Shared X.", [fact_a, fact_b])
+                o_y = await _insert_observation(memory, conn, bank_id, "Shared Y.", [fact_a, fact_b])
+                o_z = await _insert_observation(memory, conn, bank_id, "Only Z.", [fact_b])
+                o_x2 = await _insert_observation(memory, conn, bank_id, "Sibling B in X.", [fact_b])
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], o_x)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:Y"], o_y)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:Z"], o_z)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], o_x2)
+
+            # Drop both scope:X and scope:Y from doc_a at once.
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_a,
+                    bank_id,
+                    tags=["scope:W"],
+                    observation_scopes=[["scope:W"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                raw_meta_b = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_b) or "{}"
+                )
+                assert raw_meta_b == {CONSOLIDATED_SCOPES_KEY: [["scope:Z"]]}
+
+            call_count = 0
+
+            async def fake_llm(**kwargs):
+                nonlocal call_count
+                call_count += 1
+                return C._BatchLLMResult(
+                    creates=[C._CreateAction(text=f"Rebuilt #{call_count}.", source_fact_ids=[str(fact_b)])]
+                )
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            assert call_count == 2
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            created_scopes = sorted(tuple(sorted(o["tags"])) for o in obs["items"] if o["text"].startswith("Rebuilt #"))
+            assert created_scopes == [("scope:X",), ("scope:Y",)]
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_sequential_retags_before_consolidation_never_drop_pending_scopes(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        """Sequential retags while consolidated_at is already NULL must intersect (never widen)
+        `_consolidated_scopes`, and subsequent co-source invalidation must still subtract its scope.
+        """
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        bank_id = f"test-seq-retag-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                doc_a = f"doc-a-{uuid.uuid4().hex[:8]}"
+                doc_b = f"doc-b-{uuid.uuid4().hex[:8]}"
+                ids_a = await _insert_document_with_memories(memory, conn, bank_id, doc_a, [("Fact A.", "world")])
+                ids_b = await _insert_document_with_memories(memory, conn, bank_id, doc_b, [("Fact B.", "world")])
+                fact_a, fact_b = ids_a[0], ids_b[0]
+
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:X", "scope:Y"],
+                    doc_a,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:Y"],
+                    doc_b,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["scope:X", "scope:Y"],
+                    json.dumps([["scope:X"], ["scope:Y"]]),
+                    fact_a,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["scope:Y"],
+                    json.dumps([["scope:Y"]]),
+                    fact_b,
+                )
+                obs_x = await _insert_observation(memory, conn, bank_id, "Obs X.", [fact_a])
+                obs_y = await _insert_observation(memory, conn, bank_id, "Obs Y shared.", [fact_a, fact_b])
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], obs_x)
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:Y"], obs_y)
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                # Retag 1: A goes {X, Y} -> {X, Y, Z} (consolidated_at becomes NULL; _consolidated_scopes = [X, Y]).
+                await memory.update_document(
+                    doc_a,
+                    bank_id,
+                    tags=["scope:X", "scope:Y", "scope:Z"],
+                    observation_scopes=[["scope:X"], ["scope:Y"], ["scope:Z"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+                # Retag 2 BEFORE consolidation: A goes {X, Y, Z} -> {Y, Z, W}.
+                # Z was still pending -> must NOT be marked consolidated; X was dropped -> must be pruned.
+                await memory.update_document(
+                    doc_a,
+                    bank_id,
+                    tags=["scope:Y", "scope:Z", "scope:W"],
+                    observation_scopes=[["scope:Y"], ["scope:Z"], ["scope:W"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                raw_meta_a = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_a) or "{}"
+                )
+                assert raw_meta_a == {CONSOLIDATED_SCOPES_KEY: [["scope:Y"]]}
+
+            # Retag 3 BEFORE consolidation: doc_b drops scope:Y -> deletes obs_y(A, B).
+            # A already had consolidated_at=NULL with _consolidated_scopes=[Y]; Y must now be removed too!
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_b,
+                    bank_id,
+                    tags=["scope:Q"],
+                    observation_scopes=[["scope:Q"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                raw_meta_a2 = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_a) or "{}"
+                )
+                assert CONSOLIDATED_SCOPES_KEY not in (raw_meta_a2 or {})
+
+            counter = 0
+
+            async def fake_llm(**kwargs):
+                nonlocal counter
+                counter += 1
+                ids = [str(m["id"]) for m in kwargs["memories"]]
+                return C._BatchLLMResult(creates=[C._CreateAction(text=f"Fresh #{counter}.", source_fact_ids=ids)])
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            a_scopes = sorted(tuple(sorted(o["tags"])) for o in obs["items"] if str(fact_a) in o["source_memory_ids"])
+            assert a_scopes == [("scope:W",), ("scope:Y",), ("scope:Z",)]
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_unconsolidated_fact_and_untagged_scope_semantics(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        """Covers:
+        1. Brand-new unconsolidated fact retagged before consolidation runs ALL scopes.
+        2. Clearing tags to [] does NOT mark untagged [] consolidated when [] was not retained.
+        3. Retaining explicit untagged [] skips [] while consolidating added scopes.
+        4. clear_observations strips `_consolidated_scopes` so every scope re-consolidates.
+        """
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        bank_id = f"test-edge-scopes-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+        try:
+            async with pool.acquire() as conn:
+                # 1. Brand-new unconsolidated fact (consolidated_at IS NULL).
+                doc_new = f"doc-new-{uuid.uuid4().hex[:8]}"
+                ids_new = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_new, [("Brand new fact.", "world")]
+                )
+                fact_new = ids_new[0]
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3", ["scope:X"], doc_new, bank_id
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2, consolidated_at = NULL WHERE id = $3",
+                    ["scope:X"],
+                    json.dumps([["scope:X"]]),
+                    fact_new,
+                )
+
+                # 2. Consolidated fact whose tags will be cleared to [] (combined mode).
+                doc_clear = f"doc-clear-{uuid.uuid4().hex[:8]}"
+                ids_clear = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_clear, [("Cleared tags fact.", "world")]
+                )
+                fact_clear = ids_clear[0]
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3", ["scope:X"], doc_clear, bank_id
+                )
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["scope:X"], fact_clear)
+
+                # 3. Consolidated fact that retains untagged [] while adding scope:Y.
+                doc_untagged = f"doc-untagged-{uuid.uuid4().hex[:8]}"
+                ids_untagged = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_untagged, [("Shared plus scoped fact.", "world")]
+                )
+                fact_untagged = ids_untagged[0]
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["scope:X"],
+                    doc_untagged,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["scope:X"],
+                    json.dumps([[], ["scope:X"]]),
+                    fact_untagged,
+                )
+                obs_untagged = await _insert_observation(
+                    memory, conn, bank_id, "Untagged existing obs.", [fact_untagged]
+                )
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", [], obs_untagged)
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_new,
+                    bank_id,
+                    tags=["scope:X", "scope:Y"],
+                    observation_scopes=[["scope:X"], ["scope:Y"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+                await memory.update_document(
+                    doc_clear,
+                    bank_id,
+                    tags=[],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+                await memory.update_document(
+                    doc_untagged,
+                    bank_id,
+                    tags=["scope:Y"],
+                    observation_scopes=[[], ["scope:Y"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                meta_new = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_new) or "{}"
+                )
+                meta_clear = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_clear) or "{}"
+                )
+                meta_untagged = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_untagged) or "{}"
+                )
+                assert CONSOLIDATED_SCOPES_KEY not in (meta_new or {})
+                assert CONSOLIDATED_SCOPES_KEY not in (meta_clear or {})
+                assert meta_untagged == {CONSOLIDATED_SCOPES_KEY: [[]]}
+
+            counter = 0
+
+            async def fake_llm(**kwargs):
+                nonlocal counter
+                counter += 1
+                ids = [str(m["id"]) for m in kwargs["memories"]]
+                return C._BatchLLMResult(creates=[C._CreateAction(text=f"Obs #{counter}.", source_fact_ids=ids)])
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            scopes_by_fact: dict[str, list[tuple[str, ...]]] = {}
+            for o in obs["items"]:
+                if not o["text"].startswith("Obs #"):
+                    continue
+                for sid in o["source_memory_ids"]:
+                    scopes_by_fact.setdefault(sid, []).append(tuple(sorted(o["tags"])))
+
+            assert sorted(scopes_by_fact[str(fact_new)]) == [("scope:X",), ("scope:Y",)]
+            assert sorted(scopes_by_fact[str(fact_clear)]) == [()]
+            # fact_untagged skipped [] (already consolidated) and ran ONLY scope:Y!
+            assert sorted(scopes_by_fact[str(fact_untagged)]) == [("scope:Y",)]
+
+            # Verify clear_observations strips _consolidated_scopes even on pending rows.
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_untagged,
+                    bank_id,
+                    tags=["scope:Y", "scope:Z"],
+                    observation_scopes=[[], ["scope:Y"], ["scope:Z"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+            async with pool.acquire() as conn:
+                pending_meta = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_untagged) or "{}"
+                )
+                assert pending_meta == {CONSOLIDATED_SCOPES_KEY: [[], ["scope:Y"]]}
+
+            await memory.clear_observations(bank_id, request_context=request_context)
+            async with pool.acquire() as conn:
+                cleared_meta = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_untagged) or "{}"
+                )
+                assert CONSOLIDATED_SCOPES_KEY not in (cleared_meta or {})
         finally:
             await memory.delete_bank(bank_id, request_context=request_context)

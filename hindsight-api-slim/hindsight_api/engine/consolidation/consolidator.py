@@ -65,6 +65,7 @@ from ..llm_trace import (
 )
 from ..llm_wrapper import reask_messages, sanitize_llm_output
 from ..memories import StoredMemory, get_memories
+from ..metadata_utils import parse_consolidated_scopes
 from ..response_models import Budget
 from ..retain import embedding_utils
 from ..schema import fq_table
@@ -1766,6 +1767,7 @@ async def _fetch_unconsolidated_rows(
             "tags": list(m.tags or []),
             "mentioned_at": m.mentioned_at,
             "observation_scopes": m.observation_scopes,
+            "metadata": m.metadata,
             # Read-time version: the write re-checks it (see _sources_changed_since_read).
             "updated_at": m.updated_at,
         }
@@ -2185,7 +2187,13 @@ async def _run_consolidation_job(
                             sub_results = pass_results
                         else:
                             for i, (existing, new) in enumerate(zip(sub_results, pass_results)):
-                                if existing.get("action") == "skipped" and new.get("action") != "skipped":
+                                if existing.get("action") == "skipped" and (
+                                    new.get("action") != "skipped"
+                                    or (
+                                        existing.get("reason") == "already_consolidated_in_scope"
+                                        and new.get("reason") != "already_consolidated_in_scope"
+                                    )
+                                ):
                                     sub_results[i] = new
                                 elif existing.get("action") != "skipped" and new.get("action") != "skipped":
                                     existing_created = existing.get(
@@ -2794,25 +2802,15 @@ async def _process_memory_batch(
     # applies the source-facts token limits a strategy may override.
     config = _config_for_scope(config, fact_tags)
 
-    # Skip memories that are already incorporated into a live observation for this exact
-    # scope (e.g. after a scope-selective retag added a new scope while keeping this one).
-    already_covered_ids: set[str] = set()
-    if memories:
-        target_scope = frozenset(fact_tags)
-        async with acquire_with_retry(pool) as check_conn:
-            existing_obs = await get_memories().observations_for_sources(
-                conn=check_conn,
-                ops=getattr(pool, "ops", None),
-                fq_table=fq_table,
-                bank_id=bank_id,
-                unit_ids=[m["id"] for m in memories],
-            )
-        already_covered_ids = {
-            src_id
-            for obs in existing_obs
-            if frozenset(obs.tags or ()) == target_scope
-            for src_id in obs.source_memory_ids
-        }
+    # Skip memories that are explicitly recorded as already validly consolidated in this
+    # exact scope (via metadata._consolidated_scopes written by scope-selective retag or
+    # surviving-co-source invalidation). Brand-new unconsolidated facts and invalidated
+    # scopes are never listed there, even if another unrelated observation for the same
+    # fact still exists in this scope.
+    target_scope = frozenset(fact_tags)
+    already_covered_ids: set[str] = {
+        str(m["id"]) for m in memories if target_scope in parse_consolidated_scopes(m.get("metadata"))
+    }
     active_memories = [m for m in memories if str(m["id"]) not in already_covered_ids]
 
     # 1. Parallel recalls — one per fact
@@ -3326,6 +3324,8 @@ async def _process_memory_batch(
             results.append({"action": "created"})
         elif updated:
             results.append({"action": "updated"})
+        elif mid in already_covered_ids:
+            results.append({"action": "skipped", "reason": "already_consolidated_in_scope"})
         elif mid in triage.chatter:
             results.append({"action": "skipped", "reason": "triage_chatter"})
         elif mid in honored_skips:

@@ -490,10 +490,19 @@ async def mark_consolidated(
         return
     column = "consolidation_failed_at" if failed else "consolidated_at"
     guard = "" if when is not None else " AND fact_type IN ('experience', 'world')"
+    is_oracle = getattr(conn, "backend_type", None) == "oracle"
+    clear_scopes_sql = ""
+    if not is_oracle and not failed:
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes_sql = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"""
         UPDATE {fq_table("memory_units")}
-        SET {column} = $1
+        SET {column} = $1{clear_scopes_sql}
         WHERE bank_id = $2 AND id = ANY($3::uuid[]){guard}
         """,
         when,

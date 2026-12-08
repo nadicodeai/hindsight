@@ -187,8 +187,16 @@ async def clear_observations_and_requeue(*, conn, fq_table: Callable[[str], str]
 
     # Reset consolidated_at on source memories so they get re-consolidated.
     # Bookkeeping only: `updated_at` stays put (see META_UPDATED_AT).
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
-        f"UPDATE {fq_table('memory_units')} SET consolidated_at = NULL WHERE bank_id = $1 AND fact_type IN ('experience', 'world')",
+        f"UPDATE {fq_table('memory_units')} SET consolidated_at = NULL{clear_scopes} WHERE bank_id = $1 AND fact_type IN ('experience', 'world')",
         bank_id,
     )
     return count
@@ -206,10 +214,18 @@ async def requeue_failed_consolidation(*, conn, fq_table: Callable[[str], str], 
         bank_id,
     )
     # Bookkeeping only: `updated_at` stays put (see META_UPDATED_AT).
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"""
         UPDATE {fq_table("memory_units")}
-        SET consolidation_failed_at = NULL, consolidated_at = NULL
+        SET consolidation_failed_at = NULL, consolidated_at = NULL{clear_scopes}
         WHERE bank_id = $1
           AND consolidation_failed_at IS NOT NULL
           AND fact_type IN ('experience', 'world')
@@ -221,10 +237,18 @@ async def requeue_failed_consolidation(*, conn, fq_table: Callable[[str], str], 
 
 async def requeue_source_memory(*, conn, fq_table: Callable[[str], str], bank_id: str, unit_id: uuid.UUID) -> None:
     """Clear one source memory's consolidated marker. Bookkeeping: `updated_at` stays put."""
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"""
         UPDATE {fq_table("memory_units")}
-        SET consolidated_at = NULL
+        SET consolidated_at = NULL{clear_scopes}
         WHERE id = $1
           AND bank_id = $2
           AND fact_type IN ('experience', 'world')

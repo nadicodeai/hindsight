@@ -466,6 +466,7 @@ async def retag_document_memories(
     moved_ids: list[str] = []
     requeue_ids: list[str] = []
     keep_scopes_by_fact: dict[str, set[frozenset[str]]] = {}
+    retained_scopes_by_fact: dict[str, set[frozenset[str]]] = {}
     for row in unit_rows:
         if row["fact_type"] not in ("experience", "world"):
             continue
@@ -479,9 +480,11 @@ async def retag_document_memories(
         added = new_scope_set - old_scope_set
         if removed or added:
             uid = str(row["id"])
+            retained = old_scope_set & new_scope_set
             moved_ids.append(uid)
+            retained_scopes_by_fact[uid] = retained
             if removed:
-                keep_scopes_by_fact[uid] = old_scope_set & new_scope_set
+                keep_scopes_by_fact[uid] = retained
             if added:
                 requeue_ids.append(uid)
 
@@ -561,19 +564,90 @@ async def retag_document_memories(
             _ids,
         )
 
-    if requeue_ids:
-        unit_uuids = [uuid.UUID(uid) for uid in requeue_ids]
+    if moved_ids:
+        from ...metadata_utils import (
+            CONSOLIDATED_SCOPES_KEY,
+            parse_consolidated_scopes,
+            with_consolidated_scopes,
+        )
+
+        requeue_set = set(requeue_ids)
+        moved_uuids = [uuid.UUID(uid) for uid in moved_ids]
+        # Read the post-sweep locked state so any surviving co-source invalidation from
+        # `delete_stale_observations` above is respected rather than overwritten.
+        state_rows = []
+        for start in range(0, len(moved_uuids), 1000):
+            state_rows.extend(
+                await conn.fetch(
+                    f"""
+                    SELECT id, consolidated_at, metadata
+                    FROM {fq_table("memory_units")}
+                    WHERE bank_id = $1
+                      AND id = ANY($2::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    bank_id,
+                    moved_uuids[start : start + 1000],
+                )
+            )
+
+        requeue_by_meta: dict[str, list[uuid.UUID]] = {}
+        prune_by_meta: dict[str, list[uuid.UUID]] = {}
+        for row in state_rows:
+            uid = str(row["id"])
+            retained = retained_scopes_by_fact[uid]
+            raw_val = row["metadata"]
+            if isinstance(raw_val, str):
+                try:
+                    raw_val = json.loads(raw_val)
+                except json.JSONDecodeError:
+                    raw_val = {}
+            raw_meta = raw_val if isinstance(raw_val, dict) else {}
+            if uid in requeue_set:
+                if row["consolidated_at"] is not None:
+                    consolidated = retained
+                else:
+                    consolidated = parse_consolidated_scopes(raw_meta) & retained
+                updated_meta = with_consolidated_scopes(raw_meta, consolidated)
+                requeue_by_meta.setdefault(json.dumps(updated_meta), []).append(row["id"])
+            elif CONSOLIDATED_SCOPES_KEY in raw_meta:
+                consolidated = (
+                    set() if row["consolidated_at"] is not None else (parse_consolidated_scopes(raw_meta) & retained)
+                )
+                updated_meta = with_consolidated_scopes(raw_meta, consolidated)
+                if updated_meta != raw_meta:
+                    prune_by_meta.setdefault(json.dumps(updated_meta), []).append(row["id"])
+
         # Requeue every unit that gained a new write scope — bookkeeping only, so `updated_at`
         # stays put (see META_UPDATED_AT); the write above is what stamped these rows.
-        await conn.execute(
-            f"""
-            UPDATE {fq_table("memory_units")}
-            SET consolidated_at = NULL
-            WHERE id = ANY($1::uuid[])
-              AND fact_type IN ('experience', 'world')
-            """,
-            unit_uuids,
-        )
+        for meta_json, unit_uuids in requeue_by_meta.items():
+            for start in range(0, len(unit_uuids), 1000):
+                await conn.execute(
+                    f"""
+                    UPDATE {fq_table("memory_units")}
+                    SET consolidated_at = NULL, metadata = $1
+                    WHERE bank_id = $2
+                      AND id = ANY($3::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    meta_json,
+                    bank_id,
+                    unit_uuids[start : start + 1000],
+                )
+        for meta_json, unit_uuids in prune_by_meta.items():
+            for start in range(0, len(unit_uuids), 1000):
+                await conn.execute(
+                    f"""
+                    UPDATE {fq_table("memory_units")}
+                    SET metadata = $1
+                    WHERE bank_id = $2
+                      AND id = ANY($3::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    meta_json,
+                    bank_id,
+                    unit_uuids[start : start + 1000],
+                )
     return RetagResult(invalidated_observations=invalidated_obs, requeued_units=len(requeue_ids))
 
 

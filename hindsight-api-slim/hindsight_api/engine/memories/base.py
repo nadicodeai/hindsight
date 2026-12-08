@@ -3323,7 +3323,7 @@ class MemoriesExtension(Extension, ABC):
             _old_set = set(_resolve_write_scopes({"tags": m.tags, "observation_scopes": m.observation_scopes}))
             _new_set = set(_resolve_write_scopes({"tags": retagged(m.tags), "observation_scopes": _final_scopes}))
             if _old_set - _new_set:
-                _keep_scopes_by_fact[m.unit_id] = _new_set
+                _keep_scopes_by_fact[m.unit_id] = _old_set & _new_set
             if _new_set - _old_set:
                 _requeue_ids.append(m.unit_id)
         if _doc_units:
@@ -3831,7 +3831,7 @@ class MemoriesExtension(Extension, ABC):
         observation scoping. ``final_tags`` maps a memory's current tags to the ones it ends with
         (the document tags, plus the label projection it already carries)."""
         from ..consolidation.consolidator import write_scopes_changed
-        from ..metadata_utils import drop_null_values
+        from ..metadata_utils import drop_null_values, strip_internal_metadata
 
         units = await self.scan_all_memories(conn=conn, fq_table=fq_table, bank_id=bank_id, document_id=document_id)
         # Metadata too, not just tags: a survivor left carrying the PREVIOUS retain's metadata is
@@ -3864,7 +3864,7 @@ class MemoriesExtension(Extension, ABC):
             for m in units
             # As sets, like the Postgres relabel: tag order is not a label change (#6591).
             if set(m.tags or []) != set(new_tags_by_unit[m.unit_id])
-            or (m.metadata or {}) != new_metadata
+            or strip_internal_metadata(m.metadata) != new_metadata
             or m.observation_scopes != observation_scopes
         ]
         # Against the tags the unit will actually END with, not the document's: a survivor

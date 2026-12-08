@@ -384,6 +384,8 @@ class InMemoryMemories(MemoriesExtension):
         return out[:limit]
 
     async def mark_consolidated(self, *, conn, fq_table, bank_id, unit_ids, when, failed=False):
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
         for unit_id in unit_ids:
             row = self.rows.get(str(unit_id))
             if row is None:
@@ -391,6 +393,8 @@ class InMemoryMemories(MemoriesExtension):
             # One timestamp for both markers (the row has one field); `failed` also records which.
             # Clearing (`when=None`) requeues: both go, as Postgres clears both columns.
             row.consolidated_at = when
+            if not failed and isinstance(row.metadata, dict):
+                row.metadata.pop(CONSOLIDATED_SCOPES_KEY, None)
             if failed and when is not None:
                 self.failed.add(row.unit_id)
             elif when is None:
@@ -490,10 +494,19 @@ class InMemoryMemories(MemoriesExtension):
         wanted = {str(u) for u in unit_ids}
         return [r for r in self.rows.values() if wanted & set(r.source_memory_ids)]
 
-    async def delete_stale_observations(self, *, conn, ops, fq_table, bank_id, fact_ids):
+    async def delete_stale_observations(self, *, conn, ops, fq_table, bank_id, fact_ids, keep_scopes_by_fact=None):
         stale = await self.observations_for_sources(
             conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_ids=fact_ids
         )
+        if keep_scopes_by_fact is not None and stale:
+            stale = [
+                obs
+                for obs in stale
+                if any(
+                    src_id in keep_scopes_by_fact and frozenset(obs.tags or ()) not in keep_scopes_by_fact[src_id]
+                    for src_id in obs.source_memory_ids
+                )
+            ]
         for obs in stale:
             self.rows.pop(obs.unit_id, None)
         return len(stale)

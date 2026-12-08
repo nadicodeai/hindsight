@@ -297,7 +297,7 @@ async def relabel_document_memories(
 ) -> RelabelResult:
     """Set the document's tags, metadata and observation scoping on every memory it owns."""
     from ...consolidation.consolidator import write_scopes_changed
-    from ...metadata_utils import drop_null_values
+    from ...metadata_utils import drop_null_values, strip_internal_metadata
 
     # Read the labels the survivors carry BEFORE overwriting them — the cascade below has to
     # know which units actually moved, and after the UPDATE that is no longer answerable.
@@ -336,7 +336,7 @@ async def relabel_document_memories(
         if (
             # As sets: rows already stored in another order are unchanged, not edited (#6591).
             set(row["tags"] or []) != set(final)
-            or (conn.parse_json(row["metadata"]) or {}) != new_metadata
+            or strip_internal_metadata(conn.parse_json(row["metadata"])) != new_metadata
             or conn.parse_json(row["observation_scopes"]) != observation_scopes
         ):
             by_final.setdefault(tuple(final), []).append(row["id"])

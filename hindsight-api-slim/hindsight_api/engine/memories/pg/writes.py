@@ -298,13 +298,20 @@ async def delete_stale_observations(
 
     deleted_set = {str(uid) for uid in fact_uuids}
     obs_ids = [uuid.UUID(obs.unit_id) for obs in affected_obs]
-    seen_remaining: set[str] = set()
+    invalidated_scopes_by_survivor: dict[str, set[frozenset[str]]] = {}
     remaining_source_ids: list[uuid.UUID] = []
     for obs in affected_obs:
+        obs_scope = frozenset(obs.tags or ())
         for src_str in obs.source_memory_ids:
-            if src_str not in deleted_set and src_str not in seen_remaining:
+            if keep_scopes_by_fact is None:
+                survives = src_str not in deleted_set
+            else:
+                survives = src_str not in keep_scopes_by_fact or obs_scope in keep_scopes_by_fact[src_str]
+            if not survives:
+                continue
+            if src_str not in invalidated_scopes_by_survivor:
                 remaining_source_ids.append(uuid.UUID(src_str))
-                seen_remaining.add(src_str)
+            invalidated_scopes_by_survivor.setdefault(src_str, set()).add(obs_scope)
 
     # Lock every row this sweep touches — the outgoing facts, the observations and their
     # surviving co-sources, which belong to OTHER documents, plus the caller's `also_lock`
@@ -347,17 +354,57 @@ async def delete_stale_observations(
     )
 
     if remaining_source_ids:
+        from ...consolidation.consolidator import _resolve_write_scopes
+        from ...metadata_utils import parse_consolidated_scopes, with_consolidated_scopes
+
         # Requeue: consolidation bookkeeping, so `updated_at` is deliberately not
         # stamped (see META_UPDATED_AT in ..base) — nothing about these facts changed.
-        await conn.execute(
-            f"""
-            UPDATE {fq_table("memory_units")}
-            SET consolidated_at = NULL
-            WHERE id = ANY($1::uuid[])
-              AND fact_type IN ('experience', 'world')
-            """,
-            remaining_source_ids,
-        )
+        # Record the survivor's untouched already-consolidated scopes in
+        # `metadata._consolidated_scopes` so consolidation always re-runs the invalidated
+        # scope(s) (even if another observation for this survivor still exists in that
+        # scope) without redundantly re-consolidating untouched scopes.
+        survivor_rows = []
+        for start in range(0, len(remaining_source_ids), 1000):
+            survivor_rows.extend(
+                await conn.fetch(
+                    f"""
+                    SELECT id, tags, observation_scopes, consolidated_at, metadata
+                    FROM {fq_table("memory_units")}
+                    WHERE bank_id = $1
+                      AND id = ANY($2::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    bank_id,
+                    remaining_source_ids[start : start + 1000],
+                )
+            )
+        by_metadata: dict[str, list[uuid.UUID]] = {}
+        for row in survivor_rows:
+            uid_str = str(row["id"])
+            invalidated = invalidated_scopes_by_survivor.get(uid_str, set())
+            if row["consolidated_at"] is not None:
+                prev_scopes = set(
+                    _resolve_write_scopes({"tags": row["tags"], "observation_scopes": row["observation_scopes"]})
+                )
+            else:
+                prev_scopes = parse_consolidated_scopes(row["metadata"])
+            updated_meta = with_consolidated_scopes(row["metadata"], prev_scopes - invalidated)
+            by_metadata.setdefault(json.dumps(updated_meta), []).append(row["id"])
+
+        for meta_json, unit_uuids in by_metadata.items():
+            for start in range(0, len(unit_uuids), 1000):
+                await conn.execute(
+                    f"""
+                    UPDATE {fq_table("memory_units")}
+                    SET consolidated_at = NULL, metadata = $1
+                    WHERE bank_id = $2
+                      AND id = ANY($3::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    meta_json,
+                    bank_id,
+                    unit_uuids[start : start + 1000],
+                )
 
     logger.info(
         f"[OBSERVATIONS] Deleted {len(obs_ids)} observations, reset {len(remaining_source_ids)} "
