@@ -1434,7 +1434,12 @@ class HindsightMemoryProvider(MemoryProvider):
             raise RuntimeError(
                 "Hindsight local runtime is unavailable" + (f": {status.reason}" if status.reason else "")
             )
-        from hindsight_client import Hindsight
+        try:
+            from hindsight_client import Hindsight
+        except ImportError as exc:
+            raise RuntimeError(
+                f"Hindsight client could not be imported: {exc}.{_local_runtime_hint(str(exc))}"
+            ) from exc
 
         cfg = self._config
         profile = str(cfg.get("profile", "hermes") or "hermes")
@@ -1463,7 +1468,12 @@ class HindsightMemoryProvider(MemoryProvider):
         return Hindsight(base_url=self._embedded_url, api_key=api_key or None)
 
     def _new_cloud_client(self):
-        from hindsight_client import Hindsight
+        try:
+            from hindsight_client import Hindsight
+        except ImportError as exc:
+            raise RuntimeError(
+                f"Hindsight client could not be imported: {exc}.{_local_runtime_hint(str(exc))}"
+            ) from exc
 
         kwargs = {
             "base_url": self._api_url,

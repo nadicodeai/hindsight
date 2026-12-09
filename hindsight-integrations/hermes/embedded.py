@@ -80,24 +80,17 @@ _CLIENT_MODULES = ("hindsight_client",)
 _LOCAL_RUNTIME_MODULES = (*_CLIENT_MODULES, "hindsight_embed.daemon_embed_manager")
 
 
-_STANDARD_PACKAGE_LOADERS = (
-    importlib.machinery.SourceFileLoader,
-    importlib.machinery.SourcelessFileLoader,
-)
-
-
 def _find_module_spec(name: str) -> importlib.machinery.ModuleSpec | None:
-    """Locate *name* without executing it (or its parent package on standard filesystem paths)."""
+    """Locate *name* without executing it or its parent package."""
     if name in sys.modules:
         if sys.modules[name] is None:
             raise ModuleNotFoundError(f"No module named '{name}'", name=name)
         return getattr(sys.modules[name], "__spec__", None) or importlib.machinery.ModuleSpec(name, None)
 
-    parts = name.split(".")
-    if len(parts) == 1:
+    parent_name, dot, _ = name.partition(".")
+    if not dot:
         return importlib.util.find_spec(name)
 
-    parent_name = parts[0]
     if parent_name in sys.modules:
         parent_mod = sys.modules[parent_name]
         if parent_mod is None:
@@ -106,31 +99,13 @@ def _find_module_spec(name: str) -> importlib.machinery.ModuleSpec | None:
             raise ModuleNotFoundError(f"No module named '{name}'; '{parent_name}' is not a package", name=name)
         return importlib.util.find_spec(name)
 
-    spec = importlib.util.find_spec(parent_name)
-    if spec is None:
+    parent_spec = importlib.util.find_spec(parent_name)
+    if parent_spec is None:
         raise ModuleNotFoundError(f"No module named '{parent_name}'", name=parent_name)
-
-    for index in range(1, len(parts)):
-        locations = spec.submodule_search_locations
-        if locations is None:
-            if not isinstance(spec.loader, _STANDARD_PACKAGE_LOADERS):
-                return importlib.util.find_spec(name)
-            return None
-        fullname = ".".join(parts[: index + 1])
-        next_spec = None
-        for finder in sys.meta_path:
-            find_spec = getattr(finder, "find_spec", None)
-            if find_spec is None:
-                continue
-            next_spec = find_spec(fullname, locations)
-            if next_spec is not None:
-                break
-        if next_spec is None:
-            if not isinstance(spec.loader, _STANDARD_PACKAGE_LOADERS):
-                return importlib.util.find_spec(name)
-            return None
-        spec = next_spec
-    return spec
+    locations = parent_spec.submodule_search_locations
+    if locations is None:
+        return None
+    return importlib.machinery.PathFinder.find_spec(name, locations)
 
 
 def _check_local_runtime(modules: tuple[str, ...] = _LOCAL_RUNTIME_MODULES) -> LocalRuntimeStatus:
