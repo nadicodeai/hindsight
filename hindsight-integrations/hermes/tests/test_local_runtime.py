@@ -26,17 +26,69 @@ def test_the_probe_requires_only_the_client_and_the_daemon_manager(monkeypatch):
     """Probing for in-process ``hindsight`` / ``sentence_transformers`` is what dragged the whole
     server into Hermes' venv. Both are gone; neither may come back by accident."""
     asked = []
-    monkeypatch.setattr(embedded.importlib, "import_module", lambda name: asked.append(name))
+    monkeypatch.setattr(embedded, "_find_module_spec", lambda name: asked.append(name) or object())
 
     assert embedded._check_local_runtime() == embedded.LocalRuntimeStatus(available=True)
     assert asked == ["hindsight_client", "hindsight_embed.daemon_embed_manager"]
 
 
-def test_a_missing_plugin_package_reports_it_with_the_repair_hint(monkeypatch):
-    def _boom(name):
-        raise ModuleNotFoundError("No module named 'hindsight_embed'")
+def test_the_probe_does_not_eagerly_import_client_or_embed(tmp_path):
+    """Availability checks run on every agent init; probing must not eagerly import
+    hindsight_client (aiohttp + OpenAPI Pydantic models) or hindsight_embed."""
+    import subprocess
 
-    monkeypatch.setattr(embedded.importlib, "import_module", _boom)
+    tests_dir = Path(__file__).resolve().parent
+    hermes_home = tmp_path / "hermes-home"
+    (hermes_home / "hindsight").mkdir(parents=True)
+    (hermes_home / "hindsight" / "config.json").write_text(json.dumps({"mode": "local_embedded"}))
+
+    script = (
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(tests_dir)!r})\n"
+        "import conftest\n"
+        "from hindsight_hermes import HindsightMemoryProvider, embedded\n"
+        "client_status = embedded._check_local_runtime(embedded._CLIENT_MODULES)\n"
+        "local_status = embedded._check_local_runtime()\n"
+        "provider_available = HindsightMemoryProvider().is_available()\n"
+        "print(json.dumps({\n"
+        "    'client_available': client_status.available,\n"
+        "    'local_available': local_status.available,\n"
+        "    'provider_available': provider_available,\n"
+        "    'client_imported': 'hindsight_client' in sys.modules,\n"
+        "    'embed_imported': 'hindsight_embed' in sys.modules,\n"
+        "    'daemon_mgr_imported': 'hindsight_embed.daemon_embed_manager' in sys.modules,\n"
+        "    'aiohttp_imported': 'aiohttp' in sys.modules,\n"
+        "}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HINDSIGHT_")}
+    env.update({"HOME": str(hermes_home), "USERPROFILE": str(hermes_home), "HERMES_HOME": str(hermes_home)})
+    out = subprocess.check_output([sys.executable, "-c", script], text=True, env=env)
+    assert json.loads(out) == {
+        "client_available": True,
+        "local_available": True,
+        "provider_available": True,
+        "client_imported": False,
+        "embed_imported": False,
+        "daemon_mgr_imported": False,
+        "aiohttp_imported": False,
+    }
+
+
+def test_probe_locates_dotted_submodules_without_executing_parent_init(tmp_path, monkeypatch):
+    pkg = tmp_path / "probe_no_exec_pkg"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("raise AssertionError('parent __init__.py must not execute')\n")
+    (pkg / "child.py").write_text("raise AssertionError('child.py must not execute')\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+
+    assert embedded._check_local_runtime(("probe_no_exec_pkg.child",)) == embedded.LocalRuntimeStatus(available=True)
+    missing = embedded._check_local_runtime(("probe_no_exec_pkg.missing",))
+    assert missing.available is False and "probe_no_exec_pkg.missing" in (missing.reason or "")
+    assert "probe_no_exec_pkg" not in sys.modules
+
+
+def test_a_missing_plugin_package_reports_it_with_the_repair_hint(monkeypatch):
+    monkeypatch.setattr(embedded, "_find_module_spec", lambda name: None if "hindsight_embed" in name else object())
     status = embedded._check_local_runtime()
     assert status.available is False and "hindsight_embed" in status.reason
     hint = embedded._local_runtime_hint(status.reason)
@@ -44,11 +96,24 @@ def test_a_missing_plugin_package_reports_it_with_the_repair_hint(monkeypatch):
     assert "hindsight-all" not in hint
 
 
+def test_a_blocked_or_non_package_sys_modules_entry_reports_missing_package(monkeypatch):
+    monkeypatch.setitem(sys.modules, "hindsight_client", None)
+    status = embedded._check_local_runtime(embedded._CLIENT_MODULES)
+    assert status.available is False and "hindsight_client" in (status.reason or "")
+    assert "hermes pm repair" in embedded._local_runtime_hint(status.reason)
+
+    monkeypatch.delitem(sys.modules, "hindsight_embed.daemon_embed_manager", raising=False)
+    monkeypatch.setitem(sys.modules, "hindsight_embed", SimpleNamespace())
+    local_status = embedded._check_local_runtime(("hindsight_embed.daemon_embed_manager",))
+    assert local_status.available is False and "hindsight_embed" in (local_status.reason or "")
+    assert "hermes pm repair" in embedded._local_runtime_hint(local_status.reason)
+
+
 def test_an_unrelated_import_failure_gets_no_install_hint(monkeypatch):
     """An old CPU raising inside NumPy is not a missing-package problem."""
     monkeypatch.setattr(
-        embedded.importlib,
-        "import_module",
+        embedded,
+        "_find_module_spec",
         lambda name: (_ for _ in ()).throw(RuntimeError("numpy: this CPU lacks AVX support")),
     )
     status = embedded._check_local_runtime()

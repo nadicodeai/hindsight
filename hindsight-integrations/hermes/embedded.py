@@ -4,7 +4,8 @@ file the standalone ``hindsight-embed`` daemon consumes, and the health-grace ex
 from __future__ import annotations
 
 import contextlib
-import importlib
+import importlib.machinery
+import importlib.util
 import json
 import logging
 import os
@@ -79,9 +80,66 @@ _CLIENT_MODULES = ("hindsight_client",)
 _LOCAL_RUNTIME_MODULES = (*_CLIENT_MODULES, "hindsight_embed.daemon_embed_manager")
 
 
+_STANDARD_PACKAGE_LOADERS = (
+    importlib.machinery.SourceFileLoader,
+    importlib.machinery.SourcelessFileLoader,
+)
+
+
+def _find_module_spec(name: str) -> importlib.machinery.ModuleSpec | None:
+    """Locate *name* without executing it (or its parent package on standard filesystem paths)."""
+    if name in sys.modules:
+        if sys.modules[name] is None:
+            raise ModuleNotFoundError(f"No module named '{name}'", name=name)
+        return getattr(sys.modules[name], "__spec__", None) or importlib.machinery.ModuleSpec(name, None)
+
+    parts = name.split(".")
+    if len(parts) == 1:
+        return importlib.util.find_spec(name)
+
+    parent_name = parts[0]
+    if parent_name in sys.modules:
+        parent_mod = sys.modules[parent_name]
+        if parent_mod is None:
+            raise ModuleNotFoundError(f"No module named '{parent_name}'", name=parent_name)
+        if getattr(parent_mod, "__spec__", None) is None and getattr(parent_mod, "__path__", None) is None:
+            raise ModuleNotFoundError(f"No module named '{name}'; '{parent_name}' is not a package", name=name)
+        return importlib.util.find_spec(name)
+
+    spec = importlib.util.find_spec(parent_name)
+    if spec is None:
+        raise ModuleNotFoundError(f"No module named '{parent_name}'", name=parent_name)
+
+    for index in range(1, len(parts)):
+        locations = spec.submodule_search_locations
+        if locations is None:
+            if not isinstance(spec.loader, _STANDARD_PACKAGE_LOADERS):
+                return importlib.util.find_spec(name)
+            return None
+        fullname = ".".join(parts[: index + 1])
+        next_spec = None
+        for finder in sys.meta_path:
+            find_spec = getattr(finder, "find_spec", None)
+            if find_spec is None:
+                continue
+            next_spec = find_spec(fullname, locations)
+            if next_spec is not None:
+                break
+        if next_spec is None:
+            if not isinstance(spec.loader, _STANDARD_PACKAGE_LOADERS):
+                return importlib.util.find_spec(name)
+            return None
+        spec = next_spec
+    return spec
+
+
 def _check_local_runtime(modules: tuple[str, ...] = _LOCAL_RUNTIME_MODULES) -> LocalRuntimeStatus:
-    """Whether what local_embedded needs IN THIS PROCESS imports cleanly: an HTTP client and
-    the daemon manager. Nothing else belongs here.
+    """Whether what local_embedded needs IN THIS PROCESS is installed and discoverable: an HTTP
+    client and the daemon manager. Nothing else belongs here.
+
+    Probes module specs without executing imports so ``is_available()`` during agent startup does
+    not synchronously load ``hindsight_client`` (aiohttp + generated OpenAPI Pydantic models) or
+    ``hindsight_embed``; ``_get_client()`` and ``_start_daemon()`` import them lazily on first use.
 
     The server itself (``hindsight-api``, its embedding/reranking stack, pg0) runs as a separate
     process that ``hindsight_embed`` starts — from an installed ``hindsight-api`` binary, else a
@@ -94,7 +152,8 @@ def _check_local_runtime(modules: tuple[str, ...] = _LOCAL_RUNTIME_MODULES) -> L
     """
     try:
         for module in modules:
-            importlib.import_module(module)
+            if _find_module_spec(module) is None:
+                return LocalRuntimeStatus(available=False, reason=f"No module named '{module}'")
         return LocalRuntimeStatus(available=True)
     except Exception as exc:
         return LocalRuntimeStatus(available=False, reason=str(exc))
