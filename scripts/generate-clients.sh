@@ -515,6 +515,115 @@ for f in Path(sys.argv[1]).glob("*.py"):
 print("  ✓ enums and unions opened")
 PATCH_ENUMS_SCRIPT
 
+# Convert the generated package __init__.py barrels into PEP 562 lazy-import
+# modules so importing hindsight_client_api (or any single submodule like
+# exceptions or memory_api) does not eagerly import and validate all API
+# classes and ~250 Pydantic models up front. TYPE_CHECKING keeps the original
+# imports verbatim for static type checkers and IDEs.
+echo "Converting Python client barrels to lazy imports (PEP 562)..."
+python3 - "$PYTHON_CLIENT_DIR/hindsight_client_api" << 'PATCH_LAZY_IMPORTS_SCRIPT'
+import ast
+import sys
+from pathlib import Path
+
+pkg = Path(sys.argv[1])
+
+
+def rewrite_barrel(path: Path) -> int:
+    src = path.read_text()
+    tree = ast.parse(src, filename=str(path))
+
+    docstring: str | None = None
+    version: str | None = None
+    lazy_map: dict[str, tuple[str, str]] = {}
+    type_checking_lines: list[str] = []
+
+    body = list(tree.body)
+    if (
+        body
+        and isinstance(body[0], ast.Expr)
+        and isinstance(body[0].value, ast.Constant)
+        and isinstance(body[0].value.value, str)
+    ):
+        docstring = body[0].value.value
+        body = body[1:]
+
+    for node in body:
+        if isinstance(node, ast.ImportFrom) and node.module:
+            for alias in node.names:
+                export_name = alias.asname or alias.name
+                lazy_map[export_name] = (node.module, alias.name)
+                if alias.asname:
+                    type_checking_lines.append(f"    from {node.module} import {alias.name} as {alias.asname}")
+                else:
+                    type_checking_lines.append(f"    from {node.module} import {alias.name}")
+        elif (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            target = node.targets[0].id
+            if target == "__version__" and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+                version = node.value.value
+            elif isinstance(node.value, ast.Name) and node.value.id in lazy_map:
+                lazy_map[target] = lazy_map[node.value.id]
+                type_checking_lines.append(f"    {target} = {node.value.id}")
+            else:
+                raise SystemExit(f"Unexpected assignment in {path}: {ast.unparse(node)}")
+        else:
+            raise SystemExit(f"Unexpected statement in {path}: {ast.unparse(node)}")
+
+    if not lazy_map:
+        raise SystemExit(f"No imports found in {path}: generator template changed")
+
+    out: list[str] = ["# coding: utf-8", "", "# flake8: noqa"]
+    if docstring is not None:
+        out.append(f'"""{docstring}"""  # noqa: E501')
+        out.append("")
+    out.append("from __future__ import annotations")
+    out.append("")
+    out.append("import importlib")
+    out.append("from typing import TYPE_CHECKING, Any")
+    out.append("")
+    if version is not None:
+        out.append(f'__version__ = "{version}"')
+        out.append("")
+    out.append("if TYPE_CHECKING:")
+    out.extend(type_checking_lines)
+    out.append("")
+    out.append("_LAZY_IMPORTS: dict[str, tuple[str, str]] = {")
+    for export_name, (module_name, attr_name) in lazy_map.items():
+        out.append(f'    "{export_name}": ("{module_name}", "{attr_name}"),')
+    out.append("}")
+    out.append("")
+    out.append("__all__ = list(_LAZY_IMPORTS)")
+    out.append("")
+    out.append("")
+    out.append("def __getattr__(name: str) -> Any:")
+    out.append("    target = _LAZY_IMPORTS.get(name)")
+    out.append("    if target is None:")
+    out.append('        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")')
+    out.append("    module_name, attr_name = target")
+    out.append("    value = getattr(importlib.import_module(module_name), attr_name)")
+    out.append("    globals()[name] = value")
+    out.append("    return value")
+    out.append("")
+    out.append("")
+    out.append("def __dir__() -> list[str]:")
+    out.append("    return sorted(set(globals()) | set(_LAZY_IMPORTS))")
+    out.append("")
+
+    rendered = "\n".join(out)
+    ast.parse(rendered, filename=str(path))
+    path.write_text(rendered)
+    return len(lazy_map)
+
+
+for rel in ("__init__.py", "api/__init__.py", "models/__init__.py"):
+    count = rewrite_barrel(pkg / rel)
+    print(f"  ✓ {rel} ({count} lazy exports)")
+PATCH_LAZY_IMPORTS_SCRIPT
+
 echo "✓ Python client generated at $PYTHON_CLIENT_DIR"
 echo ""
 

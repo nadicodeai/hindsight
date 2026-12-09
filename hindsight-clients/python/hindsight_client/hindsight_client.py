@@ -5,6 +5,8 @@ This file is MAINTAINED and NOT auto-generated. It provides a high-level,
 easy-to-use interface on top of the auto-generated OpenAPI client.
 """
 
+from __future__ import annotations
+
 import asyncio
 import json
 import math
@@ -14,16 +16,49 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
+from functools import cached_property
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 from urllib.parse import quote
 
-import aiohttp
-from yarl import URL
-
-import hindsight_client_api
 from hindsight_client_api.exceptions import ApiException
+
+if TYPE_CHECKING:
+    from hindsight_client_api.api import (
+        audit_api,
+        bank_transfer_api,
+        banks_api,
+        directives_api,
+        document_transfer_api,
+        documents_api,
+        entities_api,
+        files_api,
+        knowledge_banks_api,
+        knowledge_base_api,
+        memory_api,
+        mental_models_api,
+        monitoring_api,
+        operations_api,
+        pages_api,
+        webhooks_api,
+    )
+    from hindsight_client_api.models.bank_profile_response import BankProfileResponse
+    from hindsight_client_api.models.file_retain_response import FileRetainResponse
+    from hindsight_client_api.models.knowledge_bank_config_response import KnowledgeBankConfigResponse
+    from hindsight_client_api.models.knowledge_bank_list_response import KnowledgeBankListResponse
+    from hindsight_client_api.models.knowledge_bank_response import KnowledgeBankResponse
+    from hindsight_client_api.models.knowledge_deleted_response import KnowledgeDeletedResponse
+    from hindsight_client_api.models.knowledge_document_detail_response import KnowledgeDocumentDetailResponse
+    from hindsight_client_api.models.knowledge_document_list_response import KnowledgeDocumentListResponse
+    from hindsight_client_api.models.knowledge_ingest_response import KnowledgeIngestResponse
+    from hindsight_client_api.models.knowledge_search_response import KnowledgeSearchResponse
+    from hindsight_client_api.models.knowledge_tags_response import KnowledgeTagsResponse
+    from hindsight_client_api.models.list_memory_units_response import ListMemoryUnitsResponse
+    from hindsight_client_api.models.recall_response import RecallResponse
+    from hindsight_client_api.models.reflect_response import ReflectResponse
+    from hindsight_client_api.models.retain_response import RetainResponse
+    from hindsight_client_api.models.version_response import VersionResponse
 
 try:
     _CLIENT_VERSION = metadata.version("hindsight-client")
@@ -46,54 +81,6 @@ DEFAULT_USER_AGENT = f"hindsight-client-python/{_CLIENT_VERSION}"
 #: Requires a vision-capable retain LLM server-side; otherwise the retain is
 #: refused with 422 rather than silently dropping the attachments.
 ContentBlock = dict[str, Any]
-from hindsight_client_api.api import (
-    audit_api,
-    bank_transfer_api,
-    banks_api,
-    directives_api,
-    document_transfer_api,
-    documents_api,
-    entities_api,
-    files_api,
-    knowledge_banks_api,
-    knowledge_base_api,  # deprecated alias, remove in 2.x
-    memory_api,
-    mental_models_api,
-    monitoring_api,
-    operations_api,
-    pages_api,
-    webhooks_api,
-)
-from hindsight_client_api.models import (
-    memory_item,
-    recall_request,
-    reflect_request,
-    retain_request,
-)
-from hindsight_client_api.models.bank_profile_response import BankProfileResponse
-from hindsight_client_api.models.create_knowledge_bank_request import CreateKnowledgeBankRequest
-from hindsight_client_api.models.file_retain_response import FileRetainResponse
-from hindsight_client_api.models.knowledge_bank_config_response import KnowledgeBankConfigResponse
-from hindsight_client_api.models.knowledge_bank_config_update import KnowledgeBankConfigUpdate
-from hindsight_client_api.models.knowledge_bank_list_response import KnowledgeBankListResponse
-from hindsight_client_api.models.knowledge_bank_response import KnowledgeBankResponse
-from hindsight_client_api.models.knowledge_deleted_response import KnowledgeDeletedResponse
-from hindsight_client_api.models.knowledge_document_detail_response import KnowledgeDocumentDetailResponse
-from hindsight_client_api.models.knowledge_document_list_response import KnowledgeDocumentListResponse
-from hindsight_client_api.models.knowledge_ingest_request import KnowledgeIngestRequest
-from hindsight_client_api.models.knowledge_ingest_response import KnowledgeIngestResponse
-from hindsight_client_api.models.knowledge_ingest_text_item import KnowledgeIngestTextItem
-from hindsight_client_api.models.knowledge_search_request import KnowledgeSearchRequest
-from hindsight_client_api.models.knowledge_search_response import KnowledgeSearchResponse
-from hindsight_client_api.models.knowledge_tags_response import KnowledgeTagsResponse
-from hindsight_client_api.models.list_memory_units_response import ListMemoryUnitsResponse
-from hindsight_client_api.models.recall_response import RecallResponse
-from hindsight_client_api.models.reflect_include_options import ReflectIncludeOptions
-from hindsight_client_api.models.reflect_response import ReflectResponse
-from hindsight_client_api.models.refresh_mental_model_request import RefreshMentalModelRequest
-from hindsight_client_api.models.retain_response import RetainResponse
-from hindsight_client_api.models.tool_calls_include_options import ToolCallsIncludeOptions
-from hindsight_client_api.models.version_response import VersionResponse
 
 # Sentinel for "argument not provided", where None is itself a meaningful value
 # the server distinguishes from absence (e.g. parent_id=None means "the root").
@@ -190,9 +177,9 @@ _FALLBACK_BACKOFF_SECONDS = 0.5
 
 
 async def _retry_on_capacity(
-    call: "Callable[[], Awaitable[Any]]",
+    call: Callable[[], Awaitable[Any]],
     max_attempts: int,
-    rng: "random.Random",
+    rng: random.Random,
 ) -> Any:
     """Run ``call``, retrying while the server reports it is at capacity.
 
@@ -224,7 +211,7 @@ async def _retry_on_capacity(
     raise AssertionError("unreachable")  # pragma: no cover
 
 
-def _retry_after_seconds(e: "ApiException") -> float | None:
+def _retry_after_seconds(e: ApiException) -> float | None:
     """Parse ``Retry-After`` (delta-seconds form) from a response, if present."""
     headers = getattr(e, "headers", None)
     if not headers:
@@ -337,8 +324,11 @@ class Hindsight:
         # Generated routes already start with a slash, like the handwritten bank
         # routes. Normalize once so a URL copied with a trailing slash works for both.
         base_url = base_url.rstrip("/")
-        config = hindsight_client_api.Configuration(host=base_url, access_token=api_key)
-        self._api_client = hindsight_client_api.ApiClient(config)
+        from hindsight_client_api.api_client import ApiClient
+        from hindsight_client_api.configuration import Configuration
+
+        config = Configuration(host=base_url, access_token=api_key)
+        self._api_client = ApiClient(config)
         # Prefix rather than replace, so the server still learns the client version behind an
         # integration. Before, a caller's value replaced the default and the version was lost.
         self._api_client.user_agent = f"{user_agent} {DEFAULT_USER_AGENT}" if user_agent else DEFAULT_USER_AGENT
@@ -351,23 +341,103 @@ class Hindsight:
         self._retain_suspended: ContextVar[bool] = ContextVar("retain_suspended", default=False)
         if api_key:
             self._api_client.set_default_header("Authorization", f"Bearer {api_key}")
-        self._memory_api = memory_api.MemoryApi(self._api_client)
-        self._banks_api = banks_api.BanksApi(self._api_client)
-        self._mental_models_api = mental_models_api.MentalModelsApi(self._api_client)
-        self._pages_api = pages_api.PagesApi(self._api_client)
-        self._knowledge_banks_api = knowledge_banks_api.KnowledgeBanksApi(self._api_client)
+
+    @cached_property
+    def _memory_api(self) -> memory_api.MemoryApi:
+        from hindsight_client_api.api.memory_api import MemoryApi
+
+        return MemoryApi(self._api_client)
+
+    @cached_property
+    def _banks_api(self) -> banks_api.BanksApi:
+        from hindsight_client_api.api.banks_api import BanksApi
+
+        return BanksApi(self._api_client)
+
+    @cached_property
+    def _mental_models_api(self) -> mental_models_api.MentalModelsApi:
+        from hindsight_client_api.api.mental_models_api import MentalModelsApi
+
+        return MentalModelsApi(self._api_client)
+
+    @cached_property
+    def _pages_api(self) -> pages_api.PagesApi:
+        from hindsight_client_api.api.pages_api import PagesApi
+
+        return PagesApi(self._api_client)
+
+    @cached_property
+    def _knowledge_banks_api(self) -> knowledge_banks_api.KnowledgeBanksApi:
+        from hindsight_client_api.api.knowledge_banks_api import KnowledgeBanksApi
+
+        return KnowledgeBanksApi(self._api_client)
+
+    @cached_property
+    def _knowledge_base_api(self) -> knowledge_base_api.KnowledgeBaseApi:
         # Deprecated alias (old paths), backs the `knowledge_base` property. Remove in 2.x.
-        self._knowledge_base_api = knowledge_base_api.KnowledgeBaseApi(self._api_client)
-        self._directives_api = directives_api.DirectivesApi(self._api_client)
-        self._files_api = files_api.FilesApi(self._api_client)
-        self._documents_api = documents_api.DocumentsApi(self._api_client)
-        self._entities_api = entities_api.EntitiesApi(self._api_client)
-        self._operations_api = operations_api.OperationsApi(self._api_client)
-        self._webhooks_api = webhooks_api.WebhooksApi(self._api_client)
-        self._monitoring_api = monitoring_api.MonitoringApi(self._api_client)
-        self._audit_api = audit_api.AuditApi(self._api_client)
-        self._document_transfer_api = document_transfer_api.DocumentTransferApi(self._api_client)
-        self._bank_transfer_api = bank_transfer_api.BankTransferApi(self._api_client)
+        from hindsight_client_api.api.knowledge_base_api import KnowledgeBaseApi
+
+        return KnowledgeBaseApi(self._api_client)
+
+    @cached_property
+    def _directives_api(self) -> directives_api.DirectivesApi:
+        from hindsight_client_api.api.directives_api import DirectivesApi
+
+        return DirectivesApi(self._api_client)
+
+    @cached_property
+    def _files_api(self) -> files_api.FilesApi:
+        from hindsight_client_api.api.files_api import FilesApi
+
+        return FilesApi(self._api_client)
+
+    @cached_property
+    def _documents_api(self) -> documents_api.DocumentsApi:
+        from hindsight_client_api.api.documents_api import DocumentsApi
+
+        return DocumentsApi(self._api_client)
+
+    @cached_property
+    def _entities_api(self) -> entities_api.EntitiesApi:
+        from hindsight_client_api.api.entities_api import EntitiesApi
+
+        return EntitiesApi(self._api_client)
+
+    @cached_property
+    def _operations_api(self) -> operations_api.OperationsApi:
+        from hindsight_client_api.api.operations_api import OperationsApi
+
+        return OperationsApi(self._api_client)
+
+    @cached_property
+    def _webhooks_api(self) -> webhooks_api.WebhooksApi:
+        from hindsight_client_api.api.webhooks_api import WebhooksApi
+
+        return WebhooksApi(self._api_client)
+
+    @cached_property
+    def _monitoring_api(self) -> monitoring_api.MonitoringApi:
+        from hindsight_client_api.api.monitoring_api import MonitoringApi
+
+        return MonitoringApi(self._api_client)
+
+    @cached_property
+    def _audit_api(self) -> audit_api.AuditApi:
+        from hindsight_client_api.api.audit_api import AuditApi
+
+        return AuditApi(self._api_client)
+
+    @cached_property
+    def _document_transfer_api(self) -> document_transfer_api.DocumentTransferApi:
+        from hindsight_client_api.api.document_transfer_api import DocumentTransferApi
+
+        return DocumentTransferApi(self._api_client)
+
+    @cached_property
+    def _bank_transfer_api(self) -> bank_transfer_api.BankTransferApi:
+        from hindsight_client_api.api.bank_transfer_api import BankTransferApi
+
+        return BankTransferApi(self._api_client)
 
     # -- Retain suspension ------------------------------------------------------
 
@@ -685,6 +755,8 @@ class Hindsight:
             FileRetainResponse with operation_ids for tracking progress
         """
         if self._retain_suspended.get():
+            from hindsight_client_api.models.file_retain_response import FileRetainResponse
+
             return FileRetainResponse(operation_ids=[])
 
         file_data = []
@@ -1137,6 +1209,9 @@ class Hindsight:
         url = f"{self._base_url}/v1/default/banks/{quote(bank_id, safe='')}"
         # Keep integration attribution and configured headers consistent with generated calls.
         headers = self._api_client.default_headers.copy()
+        import aiohttp
+        from hindsight_client_api.models.bank_profile_response import BankProfileResponse
+
         async with aiohttp.ClientSession(trust_env=True) as session:
             async with session.put(
                 url, json=body, headers=headers, timeout=aiohttp.ClientTimeout(total=self._timeout)
@@ -1270,8 +1345,11 @@ class Hindsight:
             RetainResponse with success status and item count
         """
         if self._retain_suspended.get():
+            from hindsight_client_api.models.retain_response import RetainResponse
+
             return RetainResponse(success=True, bank_id=bank_id, items_count=0, var_async=False)
 
+        from hindsight_client_api.models import memory_item, retain_request
         from hindsight_client_api.models.content import Content
         from hindsight_client_api.models.entity_input import EntityInput
         from hindsight_client_api.models.observation_scopes import ObservationScopes
@@ -1483,6 +1561,8 @@ class Hindsight:
             else None,
         )
 
+        from hindsight_client_api.models import recall_request
+
         tag_groups_objs = _tag_groups_to_models(recall_request.RecallRequest, tag_groups)
 
         min_scores_obj = None
@@ -1606,8 +1686,13 @@ class Hindsight:
             tool/LLM calls (if include_tool_calls), and optionally structured_output if
             response_schema was provided
         """
+        from hindsight_client_api.models import reflect_request
+
         include = None
         if include_facts or include_tool_calls:
+            from hindsight_client_api.models.reflect_include_options import ReflectIncludeOptions
+            from hindsight_client_api.models.tool_calls_include_options import ToolCallsIncludeOptions
+
             include = ReflectIncludeOptions(
                 facts={} if include_facts else None,
                 tool_calls=ToolCallsIncludeOptions(output=include_tool_call_output) if include_tool_calls else None,
@@ -1899,10 +1984,15 @@ class Hindsight:
         Returns:
             RefreshMentalModelResponse with operation_id
         """
+        refresh_request = None
+        if mode:
+            from hindsight_client_api.models.refresh_mental_model_request import RefreshMentalModelRequest
+
+            refresh_request = RefreshMentalModelRequest(mode=mode)
         return await self._mental_models_api.refresh_mental_model(
             bank_id,
             mental_model_id,
-            refresh_mental_model_request=RefreshMentalModelRequest(mode=mode) if mode else None,
+            refresh_mental_model_request=refresh_request,
             _request_timeout=self._timeout,
         )
 
@@ -2452,6 +2542,8 @@ class Hindsight:
         Returns:
             KnowledgeBankResponse
         """
+        from hindsight_client_api.models.create_knowledge_bank_request import CreateKnowledgeBankRequest
+
         return await self._knowledge_banks_api.create_knowledge_bank(
             CreateKnowledgeBankRequest(bank_id=bank_id), _request_timeout=self._timeout
         )
@@ -2552,6 +2644,9 @@ class Hindsight:
         Returns:
             KnowledgeIngestResponse with document_ids, operation_ids and unchanged_document_ids
         """
+        from hindsight_client_api.models.knowledge_ingest_request import KnowledgeIngestRequest
+        from hindsight_client_api.models.knowledge_ingest_text_item import KnowledgeIngestTextItem
+
         request = KnowledgeIngestRequest(
             items=[KnowledgeIngestTextItem(**item) for item in items], var_async=ingest_async
         )
@@ -2686,6 +2781,8 @@ class Hindsight:
         Returns:
             KnowledgeSearchResponse with results (and trace when asked)
         """
+        from hindsight_client_api.models.knowledge_search_request import KnowledgeSearchRequest
+
         request = KnowledgeSearchRequest(
             query=query,
             query_image=query_image,
@@ -2874,6 +2971,8 @@ class Hindsight:
         Returns:
             KnowledgeBankConfigResponse
         """
+        from hindsight_client_api.models.knowledge_bank_config_update import KnowledgeBankConfigUpdate
+
         return await self._knowledge_banks_api.update_knowledge_bank_config(
             bank_id, KnowledgeBankConfigUpdate(updates=updates), _request_timeout=self._timeout
         )
@@ -3315,6 +3414,9 @@ class Hindsight:
             # keep Hindsight's configured auth headers off the storage request.
             # trust_env matches the generated client, so HTTP(S)_PROXY also
             # reaches the storage host.
+            import aiohttp
+            from yarl import URL
+
             async with aiohttp.ClientSession(trust_env=True) as session:
                 async with session.get(
                     URL(download_url, encoded=True), timeout=aiohttp.ClientTimeout(total=self._timeout)
@@ -3572,6 +3674,8 @@ class Hindsight:
         return await self._aget_bank_config(bank_id)
 
     async def _aget_bank_config(self, bank_id: str) -> dict[str, Any]:
+        import aiohttp
+
         url = f"{self._base_url}/v1/default/banks/{quote(bank_id, safe='')}/config"
         # Keep integration attribution and configured headers consistent with generated calls.
         headers = self._api_client.default_headers.copy()
@@ -4000,6 +4104,8 @@ class Hindsight:
         return await self._aupdate_bank_config(bank_id, updates)
 
     async def _aupdate_bank_config(self, bank_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+        import aiohttp
+
         url = f"{self._base_url}/v1/default/banks/{quote(bank_id, safe='')}/config"
         # Keep integration attribution and configured headers consistent with generated calls.
         headers = self._api_client.default_headers.copy()
@@ -4033,6 +4139,8 @@ class Hindsight:
         return await self._areset_bank_config(bank_id)
 
     async def _areset_bank_config(self, bank_id: str) -> dict[str, Any]:
+        import aiohttp
+
         url = f"{self._base_url}/v1/default/banks/{quote(bank_id, safe='')}/config"
         # Keep integration attribution and configured headers consistent with generated calls.
         headers = self._api_client.default_headers.copy()

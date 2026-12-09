@@ -43,23 +43,26 @@ Low-level API access::
     entities = asyncio.run(client.entities.list_entities("alice"))
 """
 
-import warnings
-from typing import Any
+from __future__ import annotations
 
-from hindsight_client_api.models.bank_profile_response import BankProfileResponse
-from hindsight_client_api.models.disposition_traits import DispositionTraits
-from hindsight_client_api.models.list_memory_units_response import ListMemoryUnitsResponse
+import importlib
+import warnings
+from typing import TYPE_CHECKING, Any
+
 from hindsight_client_api.models.memory_unit_response import MemoryUnitResponse as _MemoryUnitResponse
 from hindsight_client_api.models.recall_response import RecallResponse as _RecallResponse
 from hindsight_client_api.models.recall_result import RecallResult as _RecallResult
-from hindsight_client_api.models.reflect_fact import ReflectFact
-from hindsight_client_api.models.reflect_response import ReflectResponse
-
-# Re-export response types for convenient access
-from hindsight_client_api.models.retain_response import RetainResponse
-from hindsight_client_api.models.version_response import VersionResponse
 
 from .hindsight_client import Hindsight
+
+if TYPE_CHECKING:
+    from hindsight_client_api.models.bank_profile_response import BankProfileResponse
+    from hindsight_client_api.models.disposition_traits import DispositionTraits
+    from hindsight_client_api.models.list_memory_units_response import ListMemoryUnitsResponse
+    from hindsight_client_api.models.reflect_fact import ReflectFact
+    from hindsight_client_api.models.reflect_response import ReflectResponse
+    from hindsight_client_api.models.retain_response import RetainResponse
+    from hindsight_client_api.models.version_response import VersionResponse
 
 
 # Add cleaner __repr__ and __iter__ for REPL usability
@@ -154,9 +157,7 @@ _RecallResponse.__getitem__ = _recall_response_getitem
 # their response (#6550). Keep `memory["text"]` and `memory.get("text")` working for code
 # written against the dict, with a warning pointing at attribute access. Keys are the wire
 # names, so `memory["date"]` still reads the field the model calls `var_date`.
-_MEMORY_UNIT_FIELD_BY_KEY = {
-    (field.alias or name): name for name, field in _MemoryUnitResponse.model_fields.items()
-}
+_MEMORY_UNIT_FIELD_BY_KEY = {(field.alias or name): name for name, field in _MemoryUnitResponse.model_fields.items()}
 
 
 def _warn_dict_access(key: str) -> None:
@@ -188,6 +189,31 @@ _MemoryUnitResponse.get = _memory_unit_get
 # Re-export with patched repr
 RecallResult = _RecallResult
 RecallResponse = _RecallResponse
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "RetainResponse": ("hindsight_client_api.models.retain_response", "RetainResponse"),
+    "ReflectResponse": ("hindsight_client_api.models.reflect_response", "ReflectResponse"),
+    "ReflectFact": ("hindsight_client_api.models.reflect_fact", "ReflectFact"),
+    "ListMemoryUnitsResponse": ("hindsight_client_api.models.list_memory_units_response", "ListMemoryUnitsResponse"),
+    "BankProfileResponse": ("hindsight_client_api.models.bank_profile_response", "BankProfileResponse"),
+    "DispositionTraits": ("hindsight_client_api.models.disposition_traits", "DispositionTraits"),
+    "VersionResponse": ("hindsight_client_api.models.version_response", "VersionResponse"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_EXPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_EXPORTS))
+
 
 __all__ = [
     "Hindsight",

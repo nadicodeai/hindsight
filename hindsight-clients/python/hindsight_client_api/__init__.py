@@ -1,7 +1,6 @@
 # coding: utf-8
 
 # flake8: noqa
-
 """
     Hindsight HTTP API
 
@@ -13,297 +12,598 @@
     Do not edit the class manually.
 """  # noqa: E501
 
+from __future__ import annotations
+
+import importlib
+from typing import TYPE_CHECKING, Any
 
 __version__ = "0.0.7"
 
-# import apis into sdk package
-from hindsight_client_api.api.audit_api import AuditApi
-from hindsight_client_api.api.bank_templates_api import BankTemplatesApi
-from hindsight_client_api.api.bank_transfer_api import BankTransferApi
-from hindsight_client_api.api.banks_api import BanksApi
-from hindsight_client_api.api.directives_api import DirectivesApi
-from hindsight_client_api.api.document_transfer_api import DocumentTransferApi
-from hindsight_client_api.api.documents_api import DocumentsApi
-from hindsight_client_api.api.entities_api import EntitiesApi
-from hindsight_client_api.api.files_api import FilesApi
-from hindsight_client_api.api.knowledge_banks_api import KnowledgeBanksApi
-from hindsight_client_api.api.knowledge_base_api import KnowledgeBaseApi
-from hindsight_client_api.api.llm_traces_api import LLMTracesApi
-from hindsight_client_api.api.memory_api import MemoryApi
-from hindsight_client_api.api.mental_models_api import MentalModelsApi
-from hindsight_client_api.api.monitoring_api import MonitoringApi
-from hindsight_client_api.api.operations_api import OperationsApi
-from hindsight_client_api.api.pages_api import PagesApi
-from hindsight_client_api.api.webhooks_api import WebhooksApi
+if TYPE_CHECKING:
+    from hindsight_client_api.api.audit_api import AuditApi
+    from hindsight_client_api.api.bank_templates_api import BankTemplatesApi
+    from hindsight_client_api.api.bank_transfer_api import BankTransferApi
+    from hindsight_client_api.api.banks_api import BanksApi
+    from hindsight_client_api.api.directives_api import DirectivesApi
+    from hindsight_client_api.api.document_transfer_api import DocumentTransferApi
+    from hindsight_client_api.api.documents_api import DocumentsApi
+    from hindsight_client_api.api.entities_api import EntitiesApi
+    from hindsight_client_api.api.files_api import FilesApi
+    from hindsight_client_api.api.knowledge_banks_api import KnowledgeBanksApi
+    from hindsight_client_api.api.knowledge_base_api import KnowledgeBaseApi
+    from hindsight_client_api.api.llm_traces_api import LLMTracesApi
+    from hindsight_client_api.api.memory_api import MemoryApi
+    from hindsight_client_api.api.mental_models_api import MentalModelsApi
+    from hindsight_client_api.api.monitoring_api import MonitoringApi
+    from hindsight_client_api.api.operations_api import OperationsApi
+    from hindsight_client_api.api.pages_api import PagesApi
+    from hindsight_client_api.api.webhooks_api import WebhooksApi
+    from hindsight_client_api.api_response import ApiResponse
+    from hindsight_client_api.api_client import ApiClient
+    from hindsight_client_api.configuration import Configuration
+    from hindsight_client_api.exceptions import OpenApiException
+    from hindsight_client_api.exceptions import ApiTypeError
+    from hindsight_client_api.exceptions import ApiValueError
+    from hindsight_client_api.exceptions import ApiKeyError
+    from hindsight_client_api.exceptions import ApiAttributeError
+    from hindsight_client_api.exceptions import ApiException
+    from hindsight_client_api.models.add_background_request import AddBackgroundRequest
+    from hindsight_client_api.models.async_operation_submit_response import AsyncOperationSubmitResponse
+    from hindsight_client_api.models.audit_log_entry import AuditLogEntry
+    from hindsight_client_api.models.audit_log_list_response import AuditLogListResponse
+    from hindsight_client_api.models.audit_log_stats_bucket import AuditLogStatsBucket
+    from hindsight_client_api.models.audit_log_stats_response import AuditLogStatsResponse
+    from hindsight_client_api.models.audit_log_summary import AuditLogSummary
+    from hindsight_client_api.models.background_response import BackgroundResponse
+    from hindsight_client_api.models.bank_alias_entry import BankAliasEntry
+    from hindsight_client_api.models.bank_aliases_response import BankAliasesResponse
+    from hindsight_client_api.models.bank_config_response import BankConfigResponse
+    from hindsight_client_api.models.bank_config_update import BankConfigUpdate
+    from hindsight_client_api.models.bank_list_item import BankListItem
+    from hindsight_client_api.models.bank_list_response import BankListResponse
+    from hindsight_client_api.models.bank_llm_health_response import BankLlmHealthResponse
+    from hindsight_client_api.models.bank_profile_response import BankProfileResponse
+    from hindsight_client_api.models.bank_stats_response import BankStatsResponse
+    from hindsight_client_api.models.bank_template_config import BankTemplateConfig
+    from hindsight_client_api.models.bank_template_directive import BankTemplateDirective
+    from hindsight_client_api.models.bank_template_import_response import BankTemplateImportResponse
+    from hindsight_client_api.models.bank_template_manifest import BankTemplateManifest
+    from hindsight_client_api.models.bank_template_mental_model import BankTemplateMentalModel
+    from hindsight_client_api.models.bank_transfer_submit_response import BankTransferSubmitResponse
+    from hindsight_client_api.models.base64_attachment_source import Base64AttachmentSource
+    from hindsight_client_api.models.budget import Budget
+    from hindsight_client_api.models.cancel_operation_response import CancelOperationResponse
+    from hindsight_client_api.models.child_operation_status import ChildOperationStatus
+    from hindsight_client_api.models.chunk_attachment import ChunkAttachment
+    from hindsight_client_api.models.chunk_data import ChunkData
+    from hindsight_client_api.models.chunk_include_options import ChunkIncludeOptions
+    from hindsight_client_api.models.chunk_response import ChunkResponse
+    from hindsight_client_api.models.clear_memory_observations_response import ClearMemoryObservationsResponse
+    from hindsight_client_api.models.consolidation_request import ConsolidationRequest
+    from hindsight_client_api.models.consolidation_response import ConsolidationResponse
+    from hindsight_client_api.models.consolidation_scope_pattern import ConsolidationScopePattern
+    from hindsight_client_api.models.consolidation_strategies_preview import ConsolidationStrategiesPreview
+    from hindsight_client_api.models.consolidation_strategies_preview_request import ConsolidationStrategiesPreviewRequest
+    from hindsight_client_api.models.consolidation_strategy_spec import ConsolidationStrategySpec
+    from hindsight_client_api.models.content import Content
+    from hindsight_client_api.models.content_any_of_inner import ContentAnyOfInner
+    from hindsight_client_api.models.create_bank_alias_request import CreateBankAliasRequest
+    from hindsight_client_api.models.create_bank_request import CreateBankRequest
+    from hindsight_client_api.models.create_directive_request import CreateDirectiveRequest
+    from hindsight_client_api.models.create_folder_request import CreateFolderRequest
+    from hindsight_client_api.models.create_knowledge_bank_request import CreateKnowledgeBankRequest
+    from hindsight_client_api.models.create_mental_model_request import CreateMentalModelRequest
+    from hindsight_client_api.models.create_mental_model_response import CreateMentalModelResponse
+    from hindsight_client_api.models.create_page_request import CreatePageRequest
+    from hindsight_client_api.models.create_page_response import CreatePageResponse
+    from hindsight_client_api.models.create_webhook_request import CreateWebhookRequest
+    from hindsight_client_api.models.default_observation_scopes import DefaultObservationScopes
+    from hindsight_client_api.models.default_scopes_preview import DefaultScopesPreview
+    from hindsight_client_api.models.delete_document_response import DeleteDocumentResponse
+    from hindsight_client_api.models.delete_operation_response import DeleteOperationResponse
+    from hindsight_client_api.models.delete_response import DeleteResponse
+    from hindsight_client_api.models.directive_list_response import DirectiveListResponse
+    from hindsight_client_api.models.directive_response import DirectiveResponse
+    from hindsight_client_api.models.disposition_traits import DispositionTraits
+    from hindsight_client_api.models.document_event import DocumentEvent
+    from hindsight_client_api.models.document_event_kind import DocumentEventKind
+    from hindsight_client_api.models.document_export_submit_response import DocumentExportSubmitResponse
+    from hindsight_client_api.models.document_history_response import DocumentHistoryResponse
+    from hindsight_client_api.models.document_import_submit_response import DocumentImportSubmitResponse
+    from hindsight_client_api.models.document_list_item import DocumentListItem
+    from hindsight_client_api.models.document_response import DocumentResponse
+    from hindsight_client_api.models.dry_run_extract_request import DryRunExtractRequest
+    from hindsight_client_api.models.dry_run_extraction_result import DryRunExtractionResult
+    from hindsight_client_api.models.entity_detail_response import EntityDetailResponse
+    from hindsight_client_api.models.entity_graph_edge import EntityGraphEdge
+    from hindsight_client_api.models.entity_graph_edge_data import EntityGraphEdgeData
+    from hindsight_client_api.models.entity_graph_node import EntityGraphNode
+    from hindsight_client_api.models.entity_graph_node_data import EntityGraphNodeData
+    from hindsight_client_api.models.entity_graph_response import EntityGraphResponse
+    from hindsight_client_api.models.entity_include_options import EntityIncludeOptions
+    from hindsight_client_api.models.entity_input import EntityInput
+    from hindsight_client_api.models.entity_list_item import EntityListItem
+    from hindsight_client_api.models.entity_list_response import EntityListResponse
+    from hindsight_client_api.models.entity_observation_response import EntityObservationResponse
+    from hindsight_client_api.models.entity_state_response import EntityStateResponse
+    from hindsight_client_api.models.extracted_fact import ExtractedFact
+    from hindsight_client_api.models.extracted_fact_attachment import ExtractedFactAttachment
+    from hindsight_client_api.models.extraction_chunk import ExtractionChunk
+    from hindsight_client_api.models.features_info import FeaturesInfo
+    from hindsight_client_api.models.file_content_block import FileContentBlock
+    from hindsight_client_api.models.file_retain_response import FileRetainResponse
+    from hindsight_client_api.models.graph_data_response import GraphDataResponse
+    from hindsight_client_api.models.http_validation_error import HTTPValidationError
+    from hindsight_client_api.models.image_content_block import ImageContentBlock
+    from hindsight_client_api.models.include_options import IncludeOptions
+    from hindsight_client_api.models.knowledge_bank_config_response import KnowledgeBankConfigResponse
+    from hindsight_client_api.models.knowledge_bank_config_update import KnowledgeBankConfigUpdate
+    from hindsight_client_api.models.knowledge_bank_list_response import KnowledgeBankListResponse
+    from hindsight_client_api.models.knowledge_bank_overrides import KnowledgeBankOverrides
+    from hindsight_client_api.models.knowledge_bank_response import KnowledgeBankResponse
+    from hindsight_client_api.models.knowledge_bank_settings import KnowledgeBankSettings
+    from hindsight_client_api.models.knowledge_deleted_response import KnowledgeDeletedResponse
+    from hindsight_client_api.models.knowledge_document_detail_response import KnowledgeDocumentDetailResponse
+    from hindsight_client_api.models.knowledge_document_list_response import KnowledgeDocumentListResponse
+    from hindsight_client_api.models.knowledge_document_response import KnowledgeDocumentResponse
+    from hindsight_client_api.models.knowledge_ingest_request import KnowledgeIngestRequest
+    from hindsight_client_api.models.knowledge_ingest_response import KnowledgeIngestResponse
+    from hindsight_client_api.models.knowledge_ingest_text_item import KnowledgeIngestTextItem
+    from hindsight_client_api.models.knowledge_passage_response import KnowledgePassageResponse
+    from hindsight_client_api.models.knowledge_search_request import KnowledgeSearchRequest
+    from hindsight_client_api.models.knowledge_search_request_tag_groups_inner import KnowledgeSearchRequestTagGroupsInner
+    from hindsight_client_api.models.knowledge_search_response import KnowledgeSearchResponse
+    from hindsight_client_api.models.knowledge_search_result import KnowledgeSearchResult
+    from hindsight_client_api.models.knowledge_search_trace import KnowledgeSearchTrace
+    from hindsight_client_api.models.knowledge_search_trace_hit import KnowledgeSearchTraceHit
+    from hindsight_client_api.models.knowledge_tag_item import KnowledgeTagItem
+    from hindsight_client_api.models.knowledge_tags_response import KnowledgeTagsResponse
+    from hindsight_client_api.models.knowledge_timeseries_bucket import KnowledgeTimeseriesBucket
+    from hindsight_client_api.models.knowledge_timeseries_response import KnowledgeTimeseriesResponse
+    from hindsight_client_api.models.knowledge_trace_arm import KnowledgeTraceArm
+    from hindsight_client_api.models.knowledge_trace_arm_hit import KnowledgeTraceArmHit
+    from hindsight_client_api.models.knowledge_trace_budget_step import KnowledgeTraceBudgetStep
+    from hindsight_client_api.models.llm_call_trace import LLMCallTrace
+    from hindsight_client_api.models.llm_request_entry import LLMRequestEntry
+    from hindsight_client_api.models.llm_request_list_response import LLMRequestListResponse
+    from hindsight_client_api.models.llm_request_series_sums import LLMRequestSeriesSums
+    from hindsight_client_api.models.llm_request_stats_bucket import LLMRequestStatsBucket
+    from hindsight_client_api.models.llm_request_stats_response import LLMRequestStatsResponse
+    from hindsight_client_api.models.llm_request_token_sums import LLMRequestTokenSums
+    from hindsight_client_api.models.label_group_input import LabelGroupInput
+    from hindsight_client_api.models.label_group_output import LabelGroupOutput
+    from hindsight_client_api.models.label_value import LabelValue
+    from hindsight_client_api.models.list_chunks_response import ListChunksResponse
+    from hindsight_client_api.models.list_documents_response import ListDocumentsResponse
+    from hindsight_client_api.models.list_memory_units_response import ListMemoryUnitsResponse
+    from hindsight_client_api.models.list_tags_response import ListTagsResponse
+    from hindsight_client_api.models.liveness_response import LivenessResponse
+    from hindsight_client_api.models.llm_operation_health import LlmOperationHealth
+    from hindsight_client_api.models.map_field_input import MapFieldInput
+    from hindsight_client_api.models.map_field_output import MapFieldOutput
+    from hindsight_client_api.models.memories_timeseries_response import MemoriesTimeseriesResponse
+    from hindsight_client_api.models.memory_graph_edge import MemoryGraphEdge
+    from hindsight_client_api.models.memory_graph_edge_data import MemoryGraphEdgeData
+    from hindsight_client_api.models.memory_graph_node import MemoryGraphNode
+    from hindsight_client_api.models.memory_graph_node_data import MemoryGraphNodeData
+    from hindsight_client_api.models.memory_graph_table_row import MemoryGraphTableRow
+    from hindsight_client_api.models.memory_item import MemoryItem
+    from hindsight_client_api.models.memory_timeseries_bucket import MemoryTimeseriesBucket
+    from hindsight_client_api.models.memory_unit_list_item import MemoryUnitListItem
+    from hindsight_client_api.models.memory_unit_response import MemoryUnitResponse
+    from hindsight_client_api.models.memory_unit_source_memory import MemoryUnitSourceMemory
+    from hindsight_client_api.models.memory_unit_state import MemoryUnitState
+    from hindsight_client_api.models.mental_model_delta_operations import MentalModelDeltaOperations
+    from hindsight_client_api.models.mental_model_dry_run_refresh_result import MentalModelDryRunRefreshResult
+    from hindsight_client_api.models.mental_model_fact_counts import MentalModelFactCounts
+    from hindsight_client_api.models.mental_model_list_response import MentalModelListResponse
+    from hindsight_client_api.models.mental_model_refresh_scope import MentalModelRefreshScope
+    from hindsight_client_api.models.mental_model_refresh_scope_tag_groups_inner import MentalModelRefreshScopeTagGroupsInner
+    from hindsight_client_api.models.mental_model_refresh_trace import MentalModelRefreshTrace
+    from hindsight_client_api.models.mental_model_refresh_window import MentalModelRefreshWindow
+    from hindsight_client_api.models.mental_model_response import MentalModelResponse
+    from hindsight_client_api.models.mental_model_retraction import MentalModelRetraction
+    from hindsight_client_api.models.mental_model_search_response import MentalModelSearchResponse
+    from hindsight_client_api.models.mental_model_search_result import MentalModelSearchResult
+    from hindsight_client_api.models.mental_model_trace_tool_call import MentalModelTraceToolCall
+    from hindsight_client_api.models.mental_model_trigger_input import MentalModelTriggerInput
+    from hindsight_client_api.models.mental_model_trigger_output import MentalModelTriggerOutput
+    from hindsight_client_api.models.min_scores import MinScores
+    from hindsight_client_api.models.model_not import ModelNot
+    from hindsight_client_api.models.not1 import Not1
+    from hindsight_client_api.models.observation_id_sample import ObservationIdSample
+    from hindsight_client_api.models.observation_scope import ObservationScope
+    from hindsight_client_api.models.observation_scopes import ObservationScopes
+    from hindsight_client_api.models.observation_scopes1 import ObservationScopes1
+    from hindsight_client_api.models.observation_scopes_response import ObservationScopesResponse
+    from hindsight_client_api.models.observation_tree_file import ObservationTreeFile
+    from hindsight_client_api.models.observation_tree_file_kind import ObservationTreeFileKind
+    from hindsight_client_api.models.observation_tree_folder import ObservationTreeFolder
+    from hindsight_client_api.models.observation_tree_observation import ObservationTreeObservation
+    from hindsight_client_api.models.operation_progress import OperationProgress
+    from hindsight_client_api.models.operation_response import OperationResponse
+    from hindsight_client_api.models.operation_status_response import OperationStatusResponse
+    from hindsight_client_api.models.operations_list_response import OperationsListResponse
+    from hindsight_client_api.models.page_bundle_file import PageBundleFile
+    from hindsight_client_api.models.page_bundle_response import PageBundleResponse
+    from hindsight_client_api.models.page_node import PageNode
+    from hindsight_client_api.models.page_response import PageResponse
+    from hindsight_client_api.models.page_search_response import PageSearchResponse
+    from hindsight_client_api.models.page_search_result import PageSearchResult
+    from hindsight_client_api.models.page_tree_response import PageTreeResponse
+    from hindsight_client_api.models.prompt_block_model import PromptBlockModel
+    from hindsight_client_api.models.prompt_message_model import PromptMessageModel
+    from hindsight_client_api.models.prompt_preview_request import PromptPreviewRequest
+    from hindsight_client_api.models.prompt_preview_response import PromptPreviewResponse
+    from hindsight_client_api.models.recall_request import RecallRequest
+    from hindsight_client_api.models.recall_response import RecallResponse
+    from hindsight_client_api.models.recall_result import RecallResult
+    from hindsight_client_api.models.recall_scores import RecallScores
+    from hindsight_client_api.models.recover_consolidation_response import RecoverConsolidationResponse
+    from hindsight_client_api.models.reflect_based_on import ReflectBasedOn
+    from hindsight_client_api.models.reflect_directive import ReflectDirective
+    from hindsight_client_api.models.reflect_fact import ReflectFact
+    from hindsight_client_api.models.reflect_include_options import ReflectIncludeOptions
+    from hindsight_client_api.models.reflect_llm_call import ReflectLLMCall
+    from hindsight_client_api.models.reflect_mental_model import ReflectMentalModel
+    from hindsight_client_api.models.reflect_request import ReflectRequest
+    from hindsight_client_api.models.reflect_response import ReflectResponse
+    from hindsight_client_api.models.reflect_tool_call import ReflectToolCall
+    from hindsight_client_api.models.reflect_trace import ReflectTrace
+    from hindsight_client_api.models.refresh_mental_model_operation_details import RefreshMentalModelOperationDetails
+    from hindsight_client_api.models.refresh_mental_model_request import RefreshMentalModelRequest
+    from hindsight_client_api.models.reprocess_document_response import ReprocessDocumentResponse
+    from hindsight_client_api.models.rerank_options import RerankOptions
+    from hindsight_client_api.models.retain_request import RetainRequest
+    from hindsight_client_api.models.retain_response import RetainResponse
+    from hindsight_client_api.models.retry_operation_response import RetryOperationResponse
+    from hindsight_client_api.models.run_setting_model import RunSettingModel
+    from hindsight_client_api.models.set_bank_alias_primary_request import SetBankAliasPrimaryRequest
+    from hindsight_client_api.models.source_facts_include_options import SourceFactsIncludeOptions
+    from hindsight_client_api.models.stats_summary_response import StatsSummaryResponse
+    from hindsight_client_api.models.strategy_preview import StrategyPreview
+    from hindsight_client_api.models.strategy_rule_preview import StrategyRulePreview
+    from hindsight_client_api.models.strategy_scope_preview import StrategyScopePreview
+    from hindsight_client_api.models.summary_count import SummaryCount
+    from hindsight_client_api.models.summary_memory import SummaryMemory
+    from hindsight_client_api.models.tag_group_and_input import TagGroupAndInput
+    from hindsight_client_api.models.tag_group_and_output import TagGroupAndOutput
+    from hindsight_client_api.models.tag_group_leaf import TagGroupLeaf
+    from hindsight_client_api.models.tag_group_not_input import TagGroupNotInput
+    from hindsight_client_api.models.tag_group_not_output import TagGroupNotOutput
+    from hindsight_client_api.models.tag_group_or_input import TagGroupOrInput
+    from hindsight_client_api.models.tag_group_or_output import TagGroupOrOutput
+    from hindsight_client_api.models.tag_item import TagItem
+    from hindsight_client_api.models.temporal_window import TemporalWindow
+    from hindsight_client_api.models.text_content_block import TextContentBlock
+    from hindsight_client_api.models.timestamp import Timestamp
+    from hindsight_client_api.models.token_usage import TokenUsage
+    from hindsight_client_api.models.tool_calls_include_options import ToolCallsIncludeOptions
+    from hindsight_client_api.models.update_directive_request import UpdateDirectiveRequest
+    from hindsight_client_api.models.update_disposition_request import UpdateDispositionRequest
+    from hindsight_client_api.models.update_document_observation_scopes import UpdateDocumentObservationScopes
+    from hindsight_client_api.models.update_document_request import UpdateDocumentRequest
+    from hindsight_client_api.models.update_document_response import UpdateDocumentResponse
+    from hindsight_client_api.models.update_memory_request import UpdateMemoryRequest
+    from hindsight_client_api.models.update_mental_model_request import UpdateMentalModelRequest
+    from hindsight_client_api.models.update_node_request import UpdateNodeRequest
+    from hindsight_client_api.models.update_webhook_request import UpdateWebhookRequest
+    from hindsight_client_api.models.validation_error import ValidationError
+    from hindsight_client_api.models.validation_error_loc_inner import ValidationErrorLocInner
+    from hindsight_client_api.models.version_response import VersionResponse
+    from hindsight_client_api.models.webhook_delivery_list_response import WebhookDeliveryListResponse
+    from hindsight_client_api.models.webhook_delivery_response import WebhookDeliveryResponse
+    from hindsight_client_api.models.webhook_http_config import WebhookHttpConfig
+    from hindsight_client_api.models.webhook_list_response import WebhookListResponse
+    from hindsight_client_api.models.webhook_response import WebhookResponse
+    KnowledgeNode = PageNode
+    KnowledgeTreeResponse = PageTreeResponse
+    CreateKnowledgePageResponse = CreatePageResponse
+    KnowledgePageResponse = PageResponse
+    KnowledgePageBundleFile = PageBundleFile
+    KnowledgePageBundleResponse = PageBundleResponse
+    KnowledgePageSearchResult = PageSearchResult
+    KnowledgePageSearchResponse = PageSearchResponse
 
-# import ApiClient
-from hindsight_client_api.api_response import ApiResponse
-from hindsight_client_api.api_client import ApiClient
-from hindsight_client_api.configuration import Configuration
-from hindsight_client_api.exceptions import OpenApiException
-from hindsight_client_api.exceptions import ApiTypeError
-from hindsight_client_api.exceptions import ApiValueError
-from hindsight_client_api.exceptions import ApiKeyError
-from hindsight_client_api.exceptions import ApiAttributeError
-from hindsight_client_api.exceptions import ApiException
+_LAZY_IMPORTS: dict[str, tuple[str, str]] = {
+    "AuditApi": ("hindsight_client_api.api.audit_api", "AuditApi"),
+    "BankTemplatesApi": ("hindsight_client_api.api.bank_templates_api", "BankTemplatesApi"),
+    "BankTransferApi": ("hindsight_client_api.api.bank_transfer_api", "BankTransferApi"),
+    "BanksApi": ("hindsight_client_api.api.banks_api", "BanksApi"),
+    "DirectivesApi": ("hindsight_client_api.api.directives_api", "DirectivesApi"),
+    "DocumentTransferApi": ("hindsight_client_api.api.document_transfer_api", "DocumentTransferApi"),
+    "DocumentsApi": ("hindsight_client_api.api.documents_api", "DocumentsApi"),
+    "EntitiesApi": ("hindsight_client_api.api.entities_api", "EntitiesApi"),
+    "FilesApi": ("hindsight_client_api.api.files_api", "FilesApi"),
+    "KnowledgeBanksApi": ("hindsight_client_api.api.knowledge_banks_api", "KnowledgeBanksApi"),
+    "KnowledgeBaseApi": ("hindsight_client_api.api.knowledge_base_api", "KnowledgeBaseApi"),
+    "LLMTracesApi": ("hindsight_client_api.api.llm_traces_api", "LLMTracesApi"),
+    "MemoryApi": ("hindsight_client_api.api.memory_api", "MemoryApi"),
+    "MentalModelsApi": ("hindsight_client_api.api.mental_models_api", "MentalModelsApi"),
+    "MonitoringApi": ("hindsight_client_api.api.monitoring_api", "MonitoringApi"),
+    "OperationsApi": ("hindsight_client_api.api.operations_api", "OperationsApi"),
+    "PagesApi": ("hindsight_client_api.api.pages_api", "PagesApi"),
+    "WebhooksApi": ("hindsight_client_api.api.webhooks_api", "WebhooksApi"),
+    "ApiResponse": ("hindsight_client_api.api_response", "ApiResponse"),
+    "ApiClient": ("hindsight_client_api.api_client", "ApiClient"),
+    "Configuration": ("hindsight_client_api.configuration", "Configuration"),
+    "OpenApiException": ("hindsight_client_api.exceptions", "OpenApiException"),
+    "ApiTypeError": ("hindsight_client_api.exceptions", "ApiTypeError"),
+    "ApiValueError": ("hindsight_client_api.exceptions", "ApiValueError"),
+    "ApiKeyError": ("hindsight_client_api.exceptions", "ApiKeyError"),
+    "ApiAttributeError": ("hindsight_client_api.exceptions", "ApiAttributeError"),
+    "ApiException": ("hindsight_client_api.exceptions", "ApiException"),
+    "AddBackgroundRequest": ("hindsight_client_api.models.add_background_request", "AddBackgroundRequest"),
+    "AsyncOperationSubmitResponse": ("hindsight_client_api.models.async_operation_submit_response", "AsyncOperationSubmitResponse"),
+    "AuditLogEntry": ("hindsight_client_api.models.audit_log_entry", "AuditLogEntry"),
+    "AuditLogListResponse": ("hindsight_client_api.models.audit_log_list_response", "AuditLogListResponse"),
+    "AuditLogStatsBucket": ("hindsight_client_api.models.audit_log_stats_bucket", "AuditLogStatsBucket"),
+    "AuditLogStatsResponse": ("hindsight_client_api.models.audit_log_stats_response", "AuditLogStatsResponse"),
+    "AuditLogSummary": ("hindsight_client_api.models.audit_log_summary", "AuditLogSummary"),
+    "BackgroundResponse": ("hindsight_client_api.models.background_response", "BackgroundResponse"),
+    "BankAliasEntry": ("hindsight_client_api.models.bank_alias_entry", "BankAliasEntry"),
+    "BankAliasesResponse": ("hindsight_client_api.models.bank_aliases_response", "BankAliasesResponse"),
+    "BankConfigResponse": ("hindsight_client_api.models.bank_config_response", "BankConfigResponse"),
+    "BankConfigUpdate": ("hindsight_client_api.models.bank_config_update", "BankConfigUpdate"),
+    "BankListItem": ("hindsight_client_api.models.bank_list_item", "BankListItem"),
+    "BankListResponse": ("hindsight_client_api.models.bank_list_response", "BankListResponse"),
+    "BankLlmHealthResponse": ("hindsight_client_api.models.bank_llm_health_response", "BankLlmHealthResponse"),
+    "BankProfileResponse": ("hindsight_client_api.models.bank_profile_response", "BankProfileResponse"),
+    "BankStatsResponse": ("hindsight_client_api.models.bank_stats_response", "BankStatsResponse"),
+    "BankTemplateConfig": ("hindsight_client_api.models.bank_template_config", "BankTemplateConfig"),
+    "BankTemplateDirective": ("hindsight_client_api.models.bank_template_directive", "BankTemplateDirective"),
+    "BankTemplateImportResponse": ("hindsight_client_api.models.bank_template_import_response", "BankTemplateImportResponse"),
+    "BankTemplateManifest": ("hindsight_client_api.models.bank_template_manifest", "BankTemplateManifest"),
+    "BankTemplateMentalModel": ("hindsight_client_api.models.bank_template_mental_model", "BankTemplateMentalModel"),
+    "BankTransferSubmitResponse": ("hindsight_client_api.models.bank_transfer_submit_response", "BankTransferSubmitResponse"),
+    "Base64AttachmentSource": ("hindsight_client_api.models.base64_attachment_source", "Base64AttachmentSource"),
+    "Budget": ("hindsight_client_api.models.budget", "Budget"),
+    "CancelOperationResponse": ("hindsight_client_api.models.cancel_operation_response", "CancelOperationResponse"),
+    "ChildOperationStatus": ("hindsight_client_api.models.child_operation_status", "ChildOperationStatus"),
+    "ChunkAttachment": ("hindsight_client_api.models.chunk_attachment", "ChunkAttachment"),
+    "ChunkData": ("hindsight_client_api.models.chunk_data", "ChunkData"),
+    "ChunkIncludeOptions": ("hindsight_client_api.models.chunk_include_options", "ChunkIncludeOptions"),
+    "ChunkResponse": ("hindsight_client_api.models.chunk_response", "ChunkResponse"),
+    "ClearMemoryObservationsResponse": ("hindsight_client_api.models.clear_memory_observations_response", "ClearMemoryObservationsResponse"),
+    "ConsolidationRequest": ("hindsight_client_api.models.consolidation_request", "ConsolidationRequest"),
+    "ConsolidationResponse": ("hindsight_client_api.models.consolidation_response", "ConsolidationResponse"),
+    "ConsolidationScopePattern": ("hindsight_client_api.models.consolidation_scope_pattern", "ConsolidationScopePattern"),
+    "ConsolidationStrategiesPreview": ("hindsight_client_api.models.consolidation_strategies_preview", "ConsolidationStrategiesPreview"),
+    "ConsolidationStrategiesPreviewRequest": ("hindsight_client_api.models.consolidation_strategies_preview_request", "ConsolidationStrategiesPreviewRequest"),
+    "ConsolidationStrategySpec": ("hindsight_client_api.models.consolidation_strategy_spec", "ConsolidationStrategySpec"),
+    "Content": ("hindsight_client_api.models.content", "Content"),
+    "ContentAnyOfInner": ("hindsight_client_api.models.content_any_of_inner", "ContentAnyOfInner"),
+    "CreateBankAliasRequest": ("hindsight_client_api.models.create_bank_alias_request", "CreateBankAliasRequest"),
+    "CreateBankRequest": ("hindsight_client_api.models.create_bank_request", "CreateBankRequest"),
+    "CreateDirectiveRequest": ("hindsight_client_api.models.create_directive_request", "CreateDirectiveRequest"),
+    "CreateFolderRequest": ("hindsight_client_api.models.create_folder_request", "CreateFolderRequest"),
+    "CreateKnowledgeBankRequest": ("hindsight_client_api.models.create_knowledge_bank_request", "CreateKnowledgeBankRequest"),
+    "CreateMentalModelRequest": ("hindsight_client_api.models.create_mental_model_request", "CreateMentalModelRequest"),
+    "CreateMentalModelResponse": ("hindsight_client_api.models.create_mental_model_response", "CreateMentalModelResponse"),
+    "CreatePageRequest": ("hindsight_client_api.models.create_page_request", "CreatePageRequest"),
+    "CreatePageResponse": ("hindsight_client_api.models.create_page_response", "CreatePageResponse"),
+    "CreateWebhookRequest": ("hindsight_client_api.models.create_webhook_request", "CreateWebhookRequest"),
+    "DefaultObservationScopes": ("hindsight_client_api.models.default_observation_scopes", "DefaultObservationScopes"),
+    "DefaultScopesPreview": ("hindsight_client_api.models.default_scopes_preview", "DefaultScopesPreview"),
+    "DeleteDocumentResponse": ("hindsight_client_api.models.delete_document_response", "DeleteDocumentResponse"),
+    "DeleteOperationResponse": ("hindsight_client_api.models.delete_operation_response", "DeleteOperationResponse"),
+    "DeleteResponse": ("hindsight_client_api.models.delete_response", "DeleteResponse"),
+    "DirectiveListResponse": ("hindsight_client_api.models.directive_list_response", "DirectiveListResponse"),
+    "DirectiveResponse": ("hindsight_client_api.models.directive_response", "DirectiveResponse"),
+    "DispositionTraits": ("hindsight_client_api.models.disposition_traits", "DispositionTraits"),
+    "DocumentEvent": ("hindsight_client_api.models.document_event", "DocumentEvent"),
+    "DocumentEventKind": ("hindsight_client_api.models.document_event_kind", "DocumentEventKind"),
+    "DocumentExportSubmitResponse": ("hindsight_client_api.models.document_export_submit_response", "DocumentExportSubmitResponse"),
+    "DocumentHistoryResponse": ("hindsight_client_api.models.document_history_response", "DocumentHistoryResponse"),
+    "DocumentImportSubmitResponse": ("hindsight_client_api.models.document_import_submit_response", "DocumentImportSubmitResponse"),
+    "DocumentListItem": ("hindsight_client_api.models.document_list_item", "DocumentListItem"),
+    "DocumentResponse": ("hindsight_client_api.models.document_response", "DocumentResponse"),
+    "DryRunExtractRequest": ("hindsight_client_api.models.dry_run_extract_request", "DryRunExtractRequest"),
+    "DryRunExtractionResult": ("hindsight_client_api.models.dry_run_extraction_result", "DryRunExtractionResult"),
+    "EntityDetailResponse": ("hindsight_client_api.models.entity_detail_response", "EntityDetailResponse"),
+    "EntityGraphEdge": ("hindsight_client_api.models.entity_graph_edge", "EntityGraphEdge"),
+    "EntityGraphEdgeData": ("hindsight_client_api.models.entity_graph_edge_data", "EntityGraphEdgeData"),
+    "EntityGraphNode": ("hindsight_client_api.models.entity_graph_node", "EntityGraphNode"),
+    "EntityGraphNodeData": ("hindsight_client_api.models.entity_graph_node_data", "EntityGraphNodeData"),
+    "EntityGraphResponse": ("hindsight_client_api.models.entity_graph_response", "EntityGraphResponse"),
+    "EntityIncludeOptions": ("hindsight_client_api.models.entity_include_options", "EntityIncludeOptions"),
+    "EntityInput": ("hindsight_client_api.models.entity_input", "EntityInput"),
+    "EntityListItem": ("hindsight_client_api.models.entity_list_item", "EntityListItem"),
+    "EntityListResponse": ("hindsight_client_api.models.entity_list_response", "EntityListResponse"),
+    "EntityObservationResponse": ("hindsight_client_api.models.entity_observation_response", "EntityObservationResponse"),
+    "EntityStateResponse": ("hindsight_client_api.models.entity_state_response", "EntityStateResponse"),
+    "ExtractedFact": ("hindsight_client_api.models.extracted_fact", "ExtractedFact"),
+    "ExtractedFactAttachment": ("hindsight_client_api.models.extracted_fact_attachment", "ExtractedFactAttachment"),
+    "ExtractionChunk": ("hindsight_client_api.models.extraction_chunk", "ExtractionChunk"),
+    "FeaturesInfo": ("hindsight_client_api.models.features_info", "FeaturesInfo"),
+    "FileContentBlock": ("hindsight_client_api.models.file_content_block", "FileContentBlock"),
+    "FileRetainResponse": ("hindsight_client_api.models.file_retain_response", "FileRetainResponse"),
+    "GraphDataResponse": ("hindsight_client_api.models.graph_data_response", "GraphDataResponse"),
+    "HTTPValidationError": ("hindsight_client_api.models.http_validation_error", "HTTPValidationError"),
+    "ImageContentBlock": ("hindsight_client_api.models.image_content_block", "ImageContentBlock"),
+    "IncludeOptions": ("hindsight_client_api.models.include_options", "IncludeOptions"),
+    "KnowledgeBankConfigResponse": ("hindsight_client_api.models.knowledge_bank_config_response", "KnowledgeBankConfigResponse"),
+    "KnowledgeBankConfigUpdate": ("hindsight_client_api.models.knowledge_bank_config_update", "KnowledgeBankConfigUpdate"),
+    "KnowledgeBankListResponse": ("hindsight_client_api.models.knowledge_bank_list_response", "KnowledgeBankListResponse"),
+    "KnowledgeBankOverrides": ("hindsight_client_api.models.knowledge_bank_overrides", "KnowledgeBankOverrides"),
+    "KnowledgeBankResponse": ("hindsight_client_api.models.knowledge_bank_response", "KnowledgeBankResponse"),
+    "KnowledgeBankSettings": ("hindsight_client_api.models.knowledge_bank_settings", "KnowledgeBankSettings"),
+    "KnowledgeDeletedResponse": ("hindsight_client_api.models.knowledge_deleted_response", "KnowledgeDeletedResponse"),
+    "KnowledgeDocumentDetailResponse": ("hindsight_client_api.models.knowledge_document_detail_response", "KnowledgeDocumentDetailResponse"),
+    "KnowledgeDocumentListResponse": ("hindsight_client_api.models.knowledge_document_list_response", "KnowledgeDocumentListResponse"),
+    "KnowledgeDocumentResponse": ("hindsight_client_api.models.knowledge_document_response", "KnowledgeDocumentResponse"),
+    "KnowledgeIngestRequest": ("hindsight_client_api.models.knowledge_ingest_request", "KnowledgeIngestRequest"),
+    "KnowledgeIngestResponse": ("hindsight_client_api.models.knowledge_ingest_response", "KnowledgeIngestResponse"),
+    "KnowledgeIngestTextItem": ("hindsight_client_api.models.knowledge_ingest_text_item", "KnowledgeIngestTextItem"),
+    "KnowledgePassageResponse": ("hindsight_client_api.models.knowledge_passage_response", "KnowledgePassageResponse"),
+    "KnowledgeSearchRequest": ("hindsight_client_api.models.knowledge_search_request", "KnowledgeSearchRequest"),
+    "KnowledgeSearchRequestTagGroupsInner": ("hindsight_client_api.models.knowledge_search_request_tag_groups_inner", "KnowledgeSearchRequestTagGroupsInner"),
+    "KnowledgeSearchResponse": ("hindsight_client_api.models.knowledge_search_response", "KnowledgeSearchResponse"),
+    "KnowledgeSearchResult": ("hindsight_client_api.models.knowledge_search_result", "KnowledgeSearchResult"),
+    "KnowledgeSearchTrace": ("hindsight_client_api.models.knowledge_search_trace", "KnowledgeSearchTrace"),
+    "KnowledgeSearchTraceHit": ("hindsight_client_api.models.knowledge_search_trace_hit", "KnowledgeSearchTraceHit"),
+    "KnowledgeTagItem": ("hindsight_client_api.models.knowledge_tag_item", "KnowledgeTagItem"),
+    "KnowledgeTagsResponse": ("hindsight_client_api.models.knowledge_tags_response", "KnowledgeTagsResponse"),
+    "KnowledgeTimeseriesBucket": ("hindsight_client_api.models.knowledge_timeseries_bucket", "KnowledgeTimeseriesBucket"),
+    "KnowledgeTimeseriesResponse": ("hindsight_client_api.models.knowledge_timeseries_response", "KnowledgeTimeseriesResponse"),
+    "KnowledgeTraceArm": ("hindsight_client_api.models.knowledge_trace_arm", "KnowledgeTraceArm"),
+    "KnowledgeTraceArmHit": ("hindsight_client_api.models.knowledge_trace_arm_hit", "KnowledgeTraceArmHit"),
+    "KnowledgeTraceBudgetStep": ("hindsight_client_api.models.knowledge_trace_budget_step", "KnowledgeTraceBudgetStep"),
+    "LLMCallTrace": ("hindsight_client_api.models.llm_call_trace", "LLMCallTrace"),
+    "LLMRequestEntry": ("hindsight_client_api.models.llm_request_entry", "LLMRequestEntry"),
+    "LLMRequestListResponse": ("hindsight_client_api.models.llm_request_list_response", "LLMRequestListResponse"),
+    "LLMRequestSeriesSums": ("hindsight_client_api.models.llm_request_series_sums", "LLMRequestSeriesSums"),
+    "LLMRequestStatsBucket": ("hindsight_client_api.models.llm_request_stats_bucket", "LLMRequestStatsBucket"),
+    "LLMRequestStatsResponse": ("hindsight_client_api.models.llm_request_stats_response", "LLMRequestStatsResponse"),
+    "LLMRequestTokenSums": ("hindsight_client_api.models.llm_request_token_sums", "LLMRequestTokenSums"),
+    "LabelGroupInput": ("hindsight_client_api.models.label_group_input", "LabelGroupInput"),
+    "LabelGroupOutput": ("hindsight_client_api.models.label_group_output", "LabelGroupOutput"),
+    "LabelValue": ("hindsight_client_api.models.label_value", "LabelValue"),
+    "ListChunksResponse": ("hindsight_client_api.models.list_chunks_response", "ListChunksResponse"),
+    "ListDocumentsResponse": ("hindsight_client_api.models.list_documents_response", "ListDocumentsResponse"),
+    "ListMemoryUnitsResponse": ("hindsight_client_api.models.list_memory_units_response", "ListMemoryUnitsResponse"),
+    "ListTagsResponse": ("hindsight_client_api.models.list_tags_response", "ListTagsResponse"),
+    "LivenessResponse": ("hindsight_client_api.models.liveness_response", "LivenessResponse"),
+    "LlmOperationHealth": ("hindsight_client_api.models.llm_operation_health", "LlmOperationHealth"),
+    "MapFieldInput": ("hindsight_client_api.models.map_field_input", "MapFieldInput"),
+    "MapFieldOutput": ("hindsight_client_api.models.map_field_output", "MapFieldOutput"),
+    "MemoriesTimeseriesResponse": ("hindsight_client_api.models.memories_timeseries_response", "MemoriesTimeseriesResponse"),
+    "MemoryGraphEdge": ("hindsight_client_api.models.memory_graph_edge", "MemoryGraphEdge"),
+    "MemoryGraphEdgeData": ("hindsight_client_api.models.memory_graph_edge_data", "MemoryGraphEdgeData"),
+    "MemoryGraphNode": ("hindsight_client_api.models.memory_graph_node", "MemoryGraphNode"),
+    "MemoryGraphNodeData": ("hindsight_client_api.models.memory_graph_node_data", "MemoryGraphNodeData"),
+    "MemoryGraphTableRow": ("hindsight_client_api.models.memory_graph_table_row", "MemoryGraphTableRow"),
+    "MemoryItem": ("hindsight_client_api.models.memory_item", "MemoryItem"),
+    "MemoryTimeseriesBucket": ("hindsight_client_api.models.memory_timeseries_bucket", "MemoryTimeseriesBucket"),
+    "MemoryUnitListItem": ("hindsight_client_api.models.memory_unit_list_item", "MemoryUnitListItem"),
+    "MemoryUnitResponse": ("hindsight_client_api.models.memory_unit_response", "MemoryUnitResponse"),
+    "MemoryUnitSourceMemory": ("hindsight_client_api.models.memory_unit_source_memory", "MemoryUnitSourceMemory"),
+    "MemoryUnitState": ("hindsight_client_api.models.memory_unit_state", "MemoryUnitState"),
+    "MentalModelDeltaOperations": ("hindsight_client_api.models.mental_model_delta_operations", "MentalModelDeltaOperations"),
+    "MentalModelDryRunRefreshResult": ("hindsight_client_api.models.mental_model_dry_run_refresh_result", "MentalModelDryRunRefreshResult"),
+    "MentalModelFactCounts": ("hindsight_client_api.models.mental_model_fact_counts", "MentalModelFactCounts"),
+    "MentalModelListResponse": ("hindsight_client_api.models.mental_model_list_response", "MentalModelListResponse"),
+    "MentalModelRefreshScope": ("hindsight_client_api.models.mental_model_refresh_scope", "MentalModelRefreshScope"),
+    "MentalModelRefreshScopeTagGroupsInner": ("hindsight_client_api.models.mental_model_refresh_scope_tag_groups_inner", "MentalModelRefreshScopeTagGroupsInner"),
+    "MentalModelRefreshTrace": ("hindsight_client_api.models.mental_model_refresh_trace", "MentalModelRefreshTrace"),
+    "MentalModelRefreshWindow": ("hindsight_client_api.models.mental_model_refresh_window", "MentalModelRefreshWindow"),
+    "MentalModelResponse": ("hindsight_client_api.models.mental_model_response", "MentalModelResponse"),
+    "MentalModelRetraction": ("hindsight_client_api.models.mental_model_retraction", "MentalModelRetraction"),
+    "MentalModelSearchResponse": ("hindsight_client_api.models.mental_model_search_response", "MentalModelSearchResponse"),
+    "MentalModelSearchResult": ("hindsight_client_api.models.mental_model_search_result", "MentalModelSearchResult"),
+    "MentalModelTraceToolCall": ("hindsight_client_api.models.mental_model_trace_tool_call", "MentalModelTraceToolCall"),
+    "MentalModelTriggerInput": ("hindsight_client_api.models.mental_model_trigger_input", "MentalModelTriggerInput"),
+    "MentalModelTriggerOutput": ("hindsight_client_api.models.mental_model_trigger_output", "MentalModelTriggerOutput"),
+    "MinScores": ("hindsight_client_api.models.min_scores", "MinScores"),
+    "ModelNot": ("hindsight_client_api.models.model_not", "ModelNot"),
+    "Not1": ("hindsight_client_api.models.not1", "Not1"),
+    "ObservationIdSample": ("hindsight_client_api.models.observation_id_sample", "ObservationIdSample"),
+    "ObservationScope": ("hindsight_client_api.models.observation_scope", "ObservationScope"),
+    "ObservationScopes": ("hindsight_client_api.models.observation_scopes", "ObservationScopes"),
+    "ObservationScopes1": ("hindsight_client_api.models.observation_scopes1", "ObservationScopes1"),
+    "ObservationScopesResponse": ("hindsight_client_api.models.observation_scopes_response", "ObservationScopesResponse"),
+    "ObservationTreeFile": ("hindsight_client_api.models.observation_tree_file", "ObservationTreeFile"),
+    "ObservationTreeFileKind": ("hindsight_client_api.models.observation_tree_file_kind", "ObservationTreeFileKind"),
+    "ObservationTreeFolder": ("hindsight_client_api.models.observation_tree_folder", "ObservationTreeFolder"),
+    "ObservationTreeObservation": ("hindsight_client_api.models.observation_tree_observation", "ObservationTreeObservation"),
+    "OperationProgress": ("hindsight_client_api.models.operation_progress", "OperationProgress"),
+    "OperationResponse": ("hindsight_client_api.models.operation_response", "OperationResponse"),
+    "OperationStatusResponse": ("hindsight_client_api.models.operation_status_response", "OperationStatusResponse"),
+    "OperationsListResponse": ("hindsight_client_api.models.operations_list_response", "OperationsListResponse"),
+    "PageBundleFile": ("hindsight_client_api.models.page_bundle_file", "PageBundleFile"),
+    "PageBundleResponse": ("hindsight_client_api.models.page_bundle_response", "PageBundleResponse"),
+    "PageNode": ("hindsight_client_api.models.page_node", "PageNode"),
+    "PageResponse": ("hindsight_client_api.models.page_response", "PageResponse"),
+    "PageSearchResponse": ("hindsight_client_api.models.page_search_response", "PageSearchResponse"),
+    "PageSearchResult": ("hindsight_client_api.models.page_search_result", "PageSearchResult"),
+    "PageTreeResponse": ("hindsight_client_api.models.page_tree_response", "PageTreeResponse"),
+    "PromptBlockModel": ("hindsight_client_api.models.prompt_block_model", "PromptBlockModel"),
+    "PromptMessageModel": ("hindsight_client_api.models.prompt_message_model", "PromptMessageModel"),
+    "PromptPreviewRequest": ("hindsight_client_api.models.prompt_preview_request", "PromptPreviewRequest"),
+    "PromptPreviewResponse": ("hindsight_client_api.models.prompt_preview_response", "PromptPreviewResponse"),
+    "RecallRequest": ("hindsight_client_api.models.recall_request", "RecallRequest"),
+    "RecallResponse": ("hindsight_client_api.models.recall_response", "RecallResponse"),
+    "RecallResult": ("hindsight_client_api.models.recall_result", "RecallResult"),
+    "RecallScores": ("hindsight_client_api.models.recall_scores", "RecallScores"),
+    "RecoverConsolidationResponse": ("hindsight_client_api.models.recover_consolidation_response", "RecoverConsolidationResponse"),
+    "ReflectBasedOn": ("hindsight_client_api.models.reflect_based_on", "ReflectBasedOn"),
+    "ReflectDirective": ("hindsight_client_api.models.reflect_directive", "ReflectDirective"),
+    "ReflectFact": ("hindsight_client_api.models.reflect_fact", "ReflectFact"),
+    "ReflectIncludeOptions": ("hindsight_client_api.models.reflect_include_options", "ReflectIncludeOptions"),
+    "ReflectLLMCall": ("hindsight_client_api.models.reflect_llm_call", "ReflectLLMCall"),
+    "ReflectMentalModel": ("hindsight_client_api.models.reflect_mental_model", "ReflectMentalModel"),
+    "ReflectRequest": ("hindsight_client_api.models.reflect_request", "ReflectRequest"),
+    "ReflectResponse": ("hindsight_client_api.models.reflect_response", "ReflectResponse"),
+    "ReflectToolCall": ("hindsight_client_api.models.reflect_tool_call", "ReflectToolCall"),
+    "ReflectTrace": ("hindsight_client_api.models.reflect_trace", "ReflectTrace"),
+    "RefreshMentalModelOperationDetails": ("hindsight_client_api.models.refresh_mental_model_operation_details", "RefreshMentalModelOperationDetails"),
+    "RefreshMentalModelRequest": ("hindsight_client_api.models.refresh_mental_model_request", "RefreshMentalModelRequest"),
+    "ReprocessDocumentResponse": ("hindsight_client_api.models.reprocess_document_response", "ReprocessDocumentResponse"),
+    "RerankOptions": ("hindsight_client_api.models.rerank_options", "RerankOptions"),
+    "RetainRequest": ("hindsight_client_api.models.retain_request", "RetainRequest"),
+    "RetainResponse": ("hindsight_client_api.models.retain_response", "RetainResponse"),
+    "RetryOperationResponse": ("hindsight_client_api.models.retry_operation_response", "RetryOperationResponse"),
+    "RunSettingModel": ("hindsight_client_api.models.run_setting_model", "RunSettingModel"),
+    "SetBankAliasPrimaryRequest": ("hindsight_client_api.models.set_bank_alias_primary_request", "SetBankAliasPrimaryRequest"),
+    "SourceFactsIncludeOptions": ("hindsight_client_api.models.source_facts_include_options", "SourceFactsIncludeOptions"),
+    "StatsSummaryResponse": ("hindsight_client_api.models.stats_summary_response", "StatsSummaryResponse"),
+    "StrategyPreview": ("hindsight_client_api.models.strategy_preview", "StrategyPreview"),
+    "StrategyRulePreview": ("hindsight_client_api.models.strategy_rule_preview", "StrategyRulePreview"),
+    "StrategyScopePreview": ("hindsight_client_api.models.strategy_scope_preview", "StrategyScopePreview"),
+    "SummaryCount": ("hindsight_client_api.models.summary_count", "SummaryCount"),
+    "SummaryMemory": ("hindsight_client_api.models.summary_memory", "SummaryMemory"),
+    "TagGroupAndInput": ("hindsight_client_api.models.tag_group_and_input", "TagGroupAndInput"),
+    "TagGroupAndOutput": ("hindsight_client_api.models.tag_group_and_output", "TagGroupAndOutput"),
+    "TagGroupLeaf": ("hindsight_client_api.models.tag_group_leaf", "TagGroupLeaf"),
+    "TagGroupNotInput": ("hindsight_client_api.models.tag_group_not_input", "TagGroupNotInput"),
+    "TagGroupNotOutput": ("hindsight_client_api.models.tag_group_not_output", "TagGroupNotOutput"),
+    "TagGroupOrInput": ("hindsight_client_api.models.tag_group_or_input", "TagGroupOrInput"),
+    "TagGroupOrOutput": ("hindsight_client_api.models.tag_group_or_output", "TagGroupOrOutput"),
+    "TagItem": ("hindsight_client_api.models.tag_item", "TagItem"),
+    "TemporalWindow": ("hindsight_client_api.models.temporal_window", "TemporalWindow"),
+    "TextContentBlock": ("hindsight_client_api.models.text_content_block", "TextContentBlock"),
+    "Timestamp": ("hindsight_client_api.models.timestamp", "Timestamp"),
+    "TokenUsage": ("hindsight_client_api.models.token_usage", "TokenUsage"),
+    "ToolCallsIncludeOptions": ("hindsight_client_api.models.tool_calls_include_options", "ToolCallsIncludeOptions"),
+    "UpdateDirectiveRequest": ("hindsight_client_api.models.update_directive_request", "UpdateDirectiveRequest"),
+    "UpdateDispositionRequest": ("hindsight_client_api.models.update_disposition_request", "UpdateDispositionRequest"),
+    "UpdateDocumentObservationScopes": ("hindsight_client_api.models.update_document_observation_scopes", "UpdateDocumentObservationScopes"),
+    "UpdateDocumentRequest": ("hindsight_client_api.models.update_document_request", "UpdateDocumentRequest"),
+    "UpdateDocumentResponse": ("hindsight_client_api.models.update_document_response", "UpdateDocumentResponse"),
+    "UpdateMemoryRequest": ("hindsight_client_api.models.update_memory_request", "UpdateMemoryRequest"),
+    "UpdateMentalModelRequest": ("hindsight_client_api.models.update_mental_model_request", "UpdateMentalModelRequest"),
+    "UpdateNodeRequest": ("hindsight_client_api.models.update_node_request", "UpdateNodeRequest"),
+    "UpdateWebhookRequest": ("hindsight_client_api.models.update_webhook_request", "UpdateWebhookRequest"),
+    "ValidationError": ("hindsight_client_api.models.validation_error", "ValidationError"),
+    "ValidationErrorLocInner": ("hindsight_client_api.models.validation_error_loc_inner", "ValidationErrorLocInner"),
+    "VersionResponse": ("hindsight_client_api.models.version_response", "VersionResponse"),
+    "WebhookDeliveryListResponse": ("hindsight_client_api.models.webhook_delivery_list_response", "WebhookDeliveryListResponse"),
+    "WebhookDeliveryResponse": ("hindsight_client_api.models.webhook_delivery_response", "WebhookDeliveryResponse"),
+    "WebhookHttpConfig": ("hindsight_client_api.models.webhook_http_config", "WebhookHttpConfig"),
+    "WebhookListResponse": ("hindsight_client_api.models.webhook_list_response", "WebhookListResponse"),
+    "WebhookResponse": ("hindsight_client_api.models.webhook_response", "WebhookResponse"),
+    "KnowledgeNode": ("hindsight_client_api.models.page_node", "PageNode"),
+    "KnowledgeTreeResponse": ("hindsight_client_api.models.page_tree_response", "PageTreeResponse"),
+    "CreateKnowledgePageResponse": ("hindsight_client_api.models.create_page_response", "CreatePageResponse"),
+    "KnowledgePageResponse": ("hindsight_client_api.models.page_response", "PageResponse"),
+    "KnowledgePageBundleFile": ("hindsight_client_api.models.page_bundle_file", "PageBundleFile"),
+    "KnowledgePageBundleResponse": ("hindsight_client_api.models.page_bundle_response", "PageBundleResponse"),
+    "KnowledgePageSearchResult": ("hindsight_client_api.models.page_search_result", "PageSearchResult"),
+    "KnowledgePageSearchResponse": ("hindsight_client_api.models.page_search_response", "PageSearchResponse"),
+}
 
-# import models into sdk package
-from hindsight_client_api.models.add_background_request import AddBackgroundRequest
-from hindsight_client_api.models.async_operation_submit_response import AsyncOperationSubmitResponse
-from hindsight_client_api.models.audit_log_entry import AuditLogEntry
-from hindsight_client_api.models.audit_log_list_response import AuditLogListResponse
-from hindsight_client_api.models.audit_log_stats_bucket import AuditLogStatsBucket
-from hindsight_client_api.models.audit_log_stats_response import AuditLogStatsResponse
-from hindsight_client_api.models.audit_log_summary import AuditLogSummary
-from hindsight_client_api.models.background_response import BackgroundResponse
-from hindsight_client_api.models.bank_alias_entry import BankAliasEntry
-from hindsight_client_api.models.bank_aliases_response import BankAliasesResponse
-from hindsight_client_api.models.bank_config_response import BankConfigResponse
-from hindsight_client_api.models.bank_config_update import BankConfigUpdate
-from hindsight_client_api.models.bank_list_item import BankListItem
-from hindsight_client_api.models.bank_list_response import BankListResponse
-from hindsight_client_api.models.bank_llm_health_response import BankLlmHealthResponse
-from hindsight_client_api.models.bank_profile_response import BankProfileResponse
-from hindsight_client_api.models.bank_stats_response import BankStatsResponse
-from hindsight_client_api.models.bank_template_config import BankTemplateConfig
-from hindsight_client_api.models.bank_template_directive import BankTemplateDirective
-from hindsight_client_api.models.bank_template_import_response import BankTemplateImportResponse
-from hindsight_client_api.models.bank_template_manifest import BankTemplateManifest
-from hindsight_client_api.models.bank_template_mental_model import BankTemplateMentalModel
-from hindsight_client_api.models.bank_transfer_submit_response import BankTransferSubmitResponse
-from hindsight_client_api.models.base64_attachment_source import Base64AttachmentSource
-from hindsight_client_api.models.budget import Budget
-from hindsight_client_api.models.cancel_operation_response import CancelOperationResponse
-from hindsight_client_api.models.child_operation_status import ChildOperationStatus
-from hindsight_client_api.models.chunk_attachment import ChunkAttachment
-from hindsight_client_api.models.chunk_data import ChunkData
-from hindsight_client_api.models.chunk_include_options import ChunkIncludeOptions
-from hindsight_client_api.models.chunk_response import ChunkResponse
-from hindsight_client_api.models.clear_memory_observations_response import ClearMemoryObservationsResponse
-from hindsight_client_api.models.consolidation_request import ConsolidationRequest
-from hindsight_client_api.models.consolidation_response import ConsolidationResponse
-from hindsight_client_api.models.consolidation_scope_pattern import ConsolidationScopePattern
-from hindsight_client_api.models.consolidation_strategies_preview import ConsolidationStrategiesPreview
-from hindsight_client_api.models.consolidation_strategies_preview_request import ConsolidationStrategiesPreviewRequest
-from hindsight_client_api.models.consolidation_strategy_spec import ConsolidationStrategySpec
-from hindsight_client_api.models.content import Content
-from hindsight_client_api.models.content_any_of_inner import ContentAnyOfInner
-from hindsight_client_api.models.create_bank_alias_request import CreateBankAliasRequest
-from hindsight_client_api.models.create_bank_request import CreateBankRequest
-from hindsight_client_api.models.create_directive_request import CreateDirectiveRequest
-from hindsight_client_api.models.create_folder_request import CreateFolderRequest
-from hindsight_client_api.models.create_knowledge_bank_request import CreateKnowledgeBankRequest
-from hindsight_client_api.models.create_mental_model_request import CreateMentalModelRequest
-from hindsight_client_api.models.create_mental_model_response import CreateMentalModelResponse
-from hindsight_client_api.models.create_page_request import CreatePageRequest
-from hindsight_client_api.models.create_page_response import CreatePageResponse
-from hindsight_client_api.models.create_webhook_request import CreateWebhookRequest
-from hindsight_client_api.models.default_observation_scopes import DefaultObservationScopes
-from hindsight_client_api.models.default_scopes_preview import DefaultScopesPreview
-from hindsight_client_api.models.delete_document_response import DeleteDocumentResponse
-from hindsight_client_api.models.delete_operation_response import DeleteOperationResponse
-from hindsight_client_api.models.delete_response import DeleteResponse
-from hindsight_client_api.models.directive_list_response import DirectiveListResponse
-from hindsight_client_api.models.directive_response import DirectiveResponse
-from hindsight_client_api.models.disposition_traits import DispositionTraits
-from hindsight_client_api.models.document_event import DocumentEvent
-from hindsight_client_api.models.document_event_kind import DocumentEventKind
-from hindsight_client_api.models.document_export_submit_response import DocumentExportSubmitResponse
-from hindsight_client_api.models.document_history_response import DocumentHistoryResponse
-from hindsight_client_api.models.document_import_submit_response import DocumentImportSubmitResponse
-from hindsight_client_api.models.document_list_item import DocumentListItem
-from hindsight_client_api.models.document_response import DocumentResponse
-from hindsight_client_api.models.dry_run_extract_request import DryRunExtractRequest
-from hindsight_client_api.models.dry_run_extraction_result import DryRunExtractionResult
-from hindsight_client_api.models.entity_detail_response import EntityDetailResponse
-from hindsight_client_api.models.entity_graph_edge import EntityGraphEdge
-from hindsight_client_api.models.entity_graph_edge_data import EntityGraphEdgeData
-from hindsight_client_api.models.entity_graph_node import EntityGraphNode
-from hindsight_client_api.models.entity_graph_node_data import EntityGraphNodeData
-from hindsight_client_api.models.entity_graph_response import EntityGraphResponse
-from hindsight_client_api.models.entity_include_options import EntityIncludeOptions
-from hindsight_client_api.models.entity_input import EntityInput
-from hindsight_client_api.models.entity_list_item import EntityListItem
-from hindsight_client_api.models.entity_list_response import EntityListResponse
-from hindsight_client_api.models.entity_observation_response import EntityObservationResponse
-from hindsight_client_api.models.entity_state_response import EntityStateResponse
-from hindsight_client_api.models.extracted_fact import ExtractedFact
-from hindsight_client_api.models.extracted_fact_attachment import ExtractedFactAttachment
-from hindsight_client_api.models.extraction_chunk import ExtractionChunk
-from hindsight_client_api.models.features_info import FeaturesInfo
-from hindsight_client_api.models.file_content_block import FileContentBlock
-from hindsight_client_api.models.file_retain_response import FileRetainResponse
-from hindsight_client_api.models.graph_data_response import GraphDataResponse
-from hindsight_client_api.models.http_validation_error import HTTPValidationError
-from hindsight_client_api.models.image_content_block import ImageContentBlock
-from hindsight_client_api.models.include_options import IncludeOptions
-from hindsight_client_api.models.knowledge_bank_config_response import KnowledgeBankConfigResponse
-from hindsight_client_api.models.knowledge_bank_config_update import KnowledgeBankConfigUpdate
-from hindsight_client_api.models.knowledge_bank_list_response import KnowledgeBankListResponse
-from hindsight_client_api.models.knowledge_bank_overrides import KnowledgeBankOverrides
-from hindsight_client_api.models.knowledge_bank_response import KnowledgeBankResponse
-from hindsight_client_api.models.knowledge_bank_settings import KnowledgeBankSettings
-from hindsight_client_api.models.knowledge_deleted_response import KnowledgeDeletedResponse
-from hindsight_client_api.models.knowledge_document_detail_response import KnowledgeDocumentDetailResponse
-from hindsight_client_api.models.knowledge_document_list_response import KnowledgeDocumentListResponse
-from hindsight_client_api.models.knowledge_document_response import KnowledgeDocumentResponse
-from hindsight_client_api.models.knowledge_ingest_request import KnowledgeIngestRequest
-from hindsight_client_api.models.knowledge_ingest_response import KnowledgeIngestResponse
-from hindsight_client_api.models.knowledge_ingest_text_item import KnowledgeIngestTextItem
-from hindsight_client_api.models.knowledge_passage_response import KnowledgePassageResponse
-from hindsight_client_api.models.knowledge_search_request import KnowledgeSearchRequest
-from hindsight_client_api.models.knowledge_search_request_tag_groups_inner import KnowledgeSearchRequestTagGroupsInner
-from hindsight_client_api.models.knowledge_search_response import KnowledgeSearchResponse
-from hindsight_client_api.models.knowledge_search_result import KnowledgeSearchResult
-from hindsight_client_api.models.knowledge_search_trace import KnowledgeSearchTrace
-from hindsight_client_api.models.knowledge_search_trace_hit import KnowledgeSearchTraceHit
-from hindsight_client_api.models.knowledge_tag_item import KnowledgeTagItem
-from hindsight_client_api.models.knowledge_tags_response import KnowledgeTagsResponse
-from hindsight_client_api.models.knowledge_timeseries_bucket import KnowledgeTimeseriesBucket
-from hindsight_client_api.models.knowledge_timeseries_response import KnowledgeTimeseriesResponse
-from hindsight_client_api.models.knowledge_trace_arm import KnowledgeTraceArm
-from hindsight_client_api.models.knowledge_trace_arm_hit import KnowledgeTraceArmHit
-from hindsight_client_api.models.knowledge_trace_budget_step import KnowledgeTraceBudgetStep
-from hindsight_client_api.models.llm_call_trace import LLMCallTrace
-from hindsight_client_api.models.llm_request_entry import LLMRequestEntry
-from hindsight_client_api.models.llm_request_list_response import LLMRequestListResponse
-from hindsight_client_api.models.llm_request_series_sums import LLMRequestSeriesSums
-from hindsight_client_api.models.llm_request_stats_bucket import LLMRequestStatsBucket
-from hindsight_client_api.models.llm_request_stats_response import LLMRequestStatsResponse
-from hindsight_client_api.models.llm_request_token_sums import LLMRequestTokenSums
-from hindsight_client_api.models.label_group_input import LabelGroupInput
-from hindsight_client_api.models.label_group_output import LabelGroupOutput
-from hindsight_client_api.models.label_value import LabelValue
-from hindsight_client_api.models.list_chunks_response import ListChunksResponse
-from hindsight_client_api.models.list_documents_response import ListDocumentsResponse
-from hindsight_client_api.models.list_memory_units_response import ListMemoryUnitsResponse
-from hindsight_client_api.models.list_tags_response import ListTagsResponse
-from hindsight_client_api.models.liveness_response import LivenessResponse
-from hindsight_client_api.models.llm_operation_health import LlmOperationHealth
-from hindsight_client_api.models.map_field_input import MapFieldInput
-from hindsight_client_api.models.map_field_output import MapFieldOutput
-from hindsight_client_api.models.memories_timeseries_response import MemoriesTimeseriesResponse
-from hindsight_client_api.models.memory_graph_edge import MemoryGraphEdge
-from hindsight_client_api.models.memory_graph_edge_data import MemoryGraphEdgeData
-from hindsight_client_api.models.memory_graph_node import MemoryGraphNode
-from hindsight_client_api.models.memory_graph_node_data import MemoryGraphNodeData
-from hindsight_client_api.models.memory_graph_table_row import MemoryGraphTableRow
-from hindsight_client_api.models.memory_item import MemoryItem
-from hindsight_client_api.models.memory_timeseries_bucket import MemoryTimeseriesBucket
-from hindsight_client_api.models.memory_unit_list_item import MemoryUnitListItem
-from hindsight_client_api.models.memory_unit_response import MemoryUnitResponse
-from hindsight_client_api.models.memory_unit_source_memory import MemoryUnitSourceMemory
-from hindsight_client_api.models.memory_unit_state import MemoryUnitState
-from hindsight_client_api.models.mental_model_delta_operations import MentalModelDeltaOperations
-from hindsight_client_api.models.mental_model_dry_run_refresh_result import MentalModelDryRunRefreshResult
-from hindsight_client_api.models.mental_model_fact_counts import MentalModelFactCounts
-from hindsight_client_api.models.mental_model_list_response import MentalModelListResponse
-from hindsight_client_api.models.mental_model_refresh_scope import MentalModelRefreshScope
-from hindsight_client_api.models.mental_model_refresh_scope_tag_groups_inner import MentalModelRefreshScopeTagGroupsInner
-from hindsight_client_api.models.mental_model_refresh_trace import MentalModelRefreshTrace
-from hindsight_client_api.models.mental_model_refresh_window import MentalModelRefreshWindow
-from hindsight_client_api.models.mental_model_response import MentalModelResponse
-from hindsight_client_api.models.mental_model_retraction import MentalModelRetraction
-from hindsight_client_api.models.mental_model_search_response import MentalModelSearchResponse
-from hindsight_client_api.models.mental_model_search_result import MentalModelSearchResult
-from hindsight_client_api.models.mental_model_trace_tool_call import MentalModelTraceToolCall
-from hindsight_client_api.models.mental_model_trigger_input import MentalModelTriggerInput
-from hindsight_client_api.models.mental_model_trigger_output import MentalModelTriggerOutput
-from hindsight_client_api.models.min_scores import MinScores
-from hindsight_client_api.models.model_not import ModelNot
-from hindsight_client_api.models.not1 import Not1
-from hindsight_client_api.models.observation_id_sample import ObservationIdSample
-from hindsight_client_api.models.observation_scope import ObservationScope
-from hindsight_client_api.models.observation_scopes import ObservationScopes
-from hindsight_client_api.models.observation_scopes1 import ObservationScopes1
-from hindsight_client_api.models.observation_scopes_response import ObservationScopesResponse
-from hindsight_client_api.models.observation_tree_file import ObservationTreeFile
-from hindsight_client_api.models.observation_tree_file_kind import ObservationTreeFileKind
-from hindsight_client_api.models.observation_tree_folder import ObservationTreeFolder
-from hindsight_client_api.models.observation_tree_observation import ObservationTreeObservation
-from hindsight_client_api.models.operation_progress import OperationProgress
-from hindsight_client_api.models.operation_response import OperationResponse
-from hindsight_client_api.models.operation_status_response import OperationStatusResponse
-from hindsight_client_api.models.operations_list_response import OperationsListResponse
-from hindsight_client_api.models.page_bundle_file import PageBundleFile
-from hindsight_client_api.models.page_bundle_response import PageBundleResponse
-from hindsight_client_api.models.page_node import PageNode
-from hindsight_client_api.models.page_response import PageResponse
-from hindsight_client_api.models.page_search_response import PageSearchResponse
-from hindsight_client_api.models.page_search_result import PageSearchResult
-from hindsight_client_api.models.page_tree_response import PageTreeResponse
-from hindsight_client_api.models.prompt_block_model import PromptBlockModel
-from hindsight_client_api.models.prompt_message_model import PromptMessageModel
-from hindsight_client_api.models.prompt_preview_request import PromptPreviewRequest
-from hindsight_client_api.models.prompt_preview_response import PromptPreviewResponse
-from hindsight_client_api.models.recall_request import RecallRequest
-from hindsight_client_api.models.recall_response import RecallResponse
-from hindsight_client_api.models.recall_result import RecallResult
-from hindsight_client_api.models.recall_scores import RecallScores
-from hindsight_client_api.models.recover_consolidation_response import RecoverConsolidationResponse
-from hindsight_client_api.models.reflect_based_on import ReflectBasedOn
-from hindsight_client_api.models.reflect_directive import ReflectDirective
-from hindsight_client_api.models.reflect_fact import ReflectFact
-from hindsight_client_api.models.reflect_include_options import ReflectIncludeOptions
-from hindsight_client_api.models.reflect_llm_call import ReflectLLMCall
-from hindsight_client_api.models.reflect_mental_model import ReflectMentalModel
-from hindsight_client_api.models.reflect_request import ReflectRequest
-from hindsight_client_api.models.reflect_response import ReflectResponse
-from hindsight_client_api.models.reflect_tool_call import ReflectToolCall
-from hindsight_client_api.models.reflect_trace import ReflectTrace
-from hindsight_client_api.models.refresh_mental_model_operation_details import RefreshMentalModelOperationDetails
-from hindsight_client_api.models.refresh_mental_model_request import RefreshMentalModelRequest
-from hindsight_client_api.models.reprocess_document_response import ReprocessDocumentResponse
-from hindsight_client_api.models.rerank_options import RerankOptions
-from hindsight_client_api.models.retain_request import RetainRequest
-from hindsight_client_api.models.retain_response import RetainResponse
-from hindsight_client_api.models.retry_operation_response import RetryOperationResponse
-from hindsight_client_api.models.run_setting_model import RunSettingModel
-from hindsight_client_api.models.set_bank_alias_primary_request import SetBankAliasPrimaryRequest
-from hindsight_client_api.models.source_facts_include_options import SourceFactsIncludeOptions
-from hindsight_client_api.models.stats_summary_response import StatsSummaryResponse
-from hindsight_client_api.models.strategy_preview import StrategyPreview
-from hindsight_client_api.models.strategy_rule_preview import StrategyRulePreview
-from hindsight_client_api.models.strategy_scope_preview import StrategyScopePreview
-from hindsight_client_api.models.summary_count import SummaryCount
-from hindsight_client_api.models.summary_memory import SummaryMemory
-from hindsight_client_api.models.tag_group_and_input import TagGroupAndInput
-from hindsight_client_api.models.tag_group_and_output import TagGroupAndOutput
-from hindsight_client_api.models.tag_group_leaf import TagGroupLeaf
-from hindsight_client_api.models.tag_group_not_input import TagGroupNotInput
-from hindsight_client_api.models.tag_group_not_output import TagGroupNotOutput
-from hindsight_client_api.models.tag_group_or_input import TagGroupOrInput
-from hindsight_client_api.models.tag_group_or_output import TagGroupOrOutput
-from hindsight_client_api.models.tag_item import TagItem
-from hindsight_client_api.models.temporal_window import TemporalWindow
-from hindsight_client_api.models.text_content_block import TextContentBlock
-from hindsight_client_api.models.timestamp import Timestamp
-from hindsight_client_api.models.token_usage import TokenUsage
-from hindsight_client_api.models.tool_calls_include_options import ToolCallsIncludeOptions
-from hindsight_client_api.models.update_directive_request import UpdateDirectiveRequest
-from hindsight_client_api.models.update_disposition_request import UpdateDispositionRequest
-from hindsight_client_api.models.update_document_observation_scopes import UpdateDocumentObservationScopes
-from hindsight_client_api.models.update_document_request import UpdateDocumentRequest
-from hindsight_client_api.models.update_document_response import UpdateDocumentResponse
-from hindsight_client_api.models.update_memory_request import UpdateMemoryRequest
-from hindsight_client_api.models.update_mental_model_request import UpdateMentalModelRequest
-from hindsight_client_api.models.update_node_request import UpdateNodeRequest
-from hindsight_client_api.models.update_webhook_request import UpdateWebhookRequest
-from hindsight_client_api.models.validation_error import ValidationError
-from hindsight_client_api.models.validation_error_loc_inner import ValidationErrorLocInner
-from hindsight_client_api.models.version_response import VersionResponse
-from hindsight_client_api.models.webhook_delivery_list_response import WebhookDeliveryListResponse
-from hindsight_client_api.models.webhook_delivery_response import WebhookDeliveryResponse
-from hindsight_client_api.models.webhook_http_config import WebhookHttpConfig
-from hindsight_client_api.models.webhook_list_response import WebhookListResponse
-from hindsight_client_api.models.webhook_response import WebhookResponse
+__all__ = list(_LAZY_IMPORTS)
 
-# Deprecated names from before pages were renamed. Remove in 2.x.
-KnowledgeNode = PageNode
-KnowledgeTreeResponse = PageTreeResponse
-CreateKnowledgePageResponse = CreatePageResponse
-KnowledgePageResponse = PageResponse
-KnowledgePageBundleFile = PageBundleFile
-KnowledgePageBundleResponse = PageBundleResponse
-KnowledgePageSearchResult = PageSearchResult
-KnowledgePageSearchResponse = PageSearchResponse
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_IMPORTS.get(name)
+    if target is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    module_name, attr_name = target
+    value = getattr(importlib.import_module(module_name), attr_name)
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(_LAZY_IMPORTS))
