@@ -2592,3 +2592,121 @@ class TestScopeSelectiveRetagAndBatchedConsolidation:
                 assert CONSOLIDATED_SCOPES_KEY not in (json.loads(row["metadata"] or "{}"))
         finally:
             await memory.delete_bank(bank_id, request_context=request_context)
+
+    @pytest.mark.asyncio
+    @pytest.mark.memory_backend_incompatible
+    async def test_editing_or_restoring_pending_retagged_memory_strips_consolidated_scopes(
+        self, memory: MemoryEngine, request_context: RequestContext
+    ):
+        """Editing a memory after a scope-selective retag (consolidate=False) deletes all its
+        observations, so apply_edit and restore_memory must strip _consolidated_scopes or the
+        retained scope would be permanently skipped during the next consolidation."""
+        import json
+
+        from hindsight_api.engine.consolidation import consolidator as C
+        from hindsight_api.engine.metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        bank_id = f"test-edit-restore-scopes-{uuid.uuid4().hex[:8]}"
+        await _ensure_bank(memory, bank_id, request_context)
+        pool = await memory._get_pool()
+
+        try:
+            async with pool.acquire() as conn:
+                doc_id = f"doc-edit-{uuid.uuid4().hex[:8]}"
+                fact_ids = await _insert_document_with_memories(
+                    memory, conn, bank_id, doc_id, [("User says the CNC lathe runs two shifts.", "world")]
+                )
+                fact_id = fact_ids[0]
+                await conn.execute(
+                    "UPDATE documents SET tags = $1 WHERE id = $2 AND bank_id = $3",
+                    ["audience:installation", "audience:company"],
+                    doc_id,
+                    bank_id,
+                )
+                await conn.execute(
+                    "UPDATE memory_units SET tags = $1, observation_scopes = $2 WHERE id = $3",
+                    ["audience:installation", "audience:company"],
+                    json.dumps([["audience:installation"], ["audience:company"]]),
+                    fact_id,
+                )
+                obs_inst = await _insert_observation(memory, conn, bank_id, "Inst obs.", [fact_id])
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:installation"], obs_inst)
+                obs_co = await _insert_observation(memory, conn, bank_id, "Company obs.", [fact_id])
+                await conn.execute("UPDATE memory_units SET tags = $1 WHERE id = $2", ["audience:company"], obs_co)
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_id,
+                    bank_id,
+                    tags=["audience:person:anna", "audience:company"],
+                    observation_scopes=[["audience:person:anna"], ["audience:company"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                meta_after_retag = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_id) or "{}"
+                )
+                assert meta_after_retag == {CONSOLIDATED_SCOPES_KEY: [["audience:company"]]}
+
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_memory_unit(
+                    bank_id,
+                    str(fact_id),
+                    text="Anna says the CNC lathe runs two shifts.",
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                meta_after_edit = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_id) or "{}"
+                )
+                assert CONSOLIDATED_SCOPES_KEY not in (meta_after_edit or {})
+
+            counter = 0
+
+            async def fake_llm(**kwargs):
+                nonlocal counter
+                counter += 1
+                ids = [str(m["id"]) for m in kwargs["memories"]]
+                return C._BatchLLMResult(creates=[C._CreateAction(text=f"Rebuilt #{counter}.", source_fact_ids=ids)])
+
+            with patch.object(C, "_consolidate_batch_with_llm", side_effect=fake_llm):
+                await C.run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+
+            obs = await memory.list_memory_units(bank_id, fact_type="observation", request_context=request_context)
+            rebuilt_scopes = sorted(tuple(sorted(o["tags"])) for o in obs["items"] if str(fact_id) in o["source_memory_ids"])
+            assert rebuilt_scopes == [("audience:company",), ("audience:person:anna",)]
+
+            # Verify restore_memory also strips _consolidated_scopes after invalidating a pending retagged unit.
+            with patch.object(memory, "submit_async_consolidation", new=AsyncMock()):
+                await memory.update_document(
+                    doc_id,
+                    bank_id,
+                    tags=["audience:person:luca", "audience:company"],
+                    observation_scopes=[["audience:person:luca"], ["audience:company"]],
+                    consolidate=False,
+                    request_context=request_context,
+                )
+                await memory.update_memory_unit(
+                    bank_id,
+                    str(fact_id),
+                    state="invalidated",
+                    reason="temporary",
+                    request_context=request_context,
+                )
+                await memory.update_memory_unit(
+                    bank_id,
+                    str(fact_id),
+                    state="valid",
+                    request_context=request_context,
+                )
+
+            async with pool.acquire() as conn:
+                meta_after_restore = json.loads(
+                    await conn.fetchval("SELECT metadata FROM memory_units WHERE id = $1", fact_id) or "{}"
+                )
+                assert CONSOLIDATED_SCOPES_KEY not in (meta_after_restore or {})
+        finally:
+            await memory.delete_bank(bank_id, request_context=request_context)

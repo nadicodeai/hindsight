@@ -585,9 +585,17 @@ async def restore_memory(*, conn, fq_table, bank_id: str, unit_id: str) -> Store
             f"UPDATE {mu} SET search_vector = {sv_expr} WHERE id = $1 AND bank_id = $2", str(unit_id), bank_id
         )
     # Re-consolidate from scratch; links are rebuilt by graph maintenance.
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"UPDATE {mu} SET consolidated_at = NULL, consolidation_failed_at = NULL, "
-        f"consolidation_outage_failures = NULL, consolidation_outage_at = NULL, updated_at = now() "
+        f"consolidation_outage_failures = NULL, consolidation_outage_at = NULL, updated_at = now(){clear_scopes} "
         f"WHERE id = $1 AND bank_id = $2",
         str(unit_id),
         bank_id,
@@ -697,13 +705,21 @@ async def apply_edit(
     if embedding is not None:
         params.append(embedding)
         embedding_clause = f", embedding = ${len(params)}::vector"
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"""
         UPDATE {mu}
         SET text = $3, context = $4, fact_type = $5, occurred_start = $6, occurred_end = $7,
             event_date = $8, mentioned_at = $9, consolidated_at = NULL, consolidation_failed_at = NULL,
             consolidation_outage_failures = NULL, consolidation_outage_at = NULL,
-            edited_at = now(), updated_at = now(){sv_clause}{embedding_clause}
+            edited_at = now(), updated_at = now(){sv_clause}{embedding_clause}{clear_scopes}
         WHERE id = $1 AND bank_id = $2
         """,
         *params,
