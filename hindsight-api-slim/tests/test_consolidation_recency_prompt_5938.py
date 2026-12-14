@@ -36,8 +36,6 @@ def test_observation_newer_than_every_input_fact_is_marked() -> None:
     marked, unmarked = _build_observations_for_llm([amendment, older], {}, batch)
     assert marked["newer_than_input_facts"] is True
     assert "newer_than_input_facts" not in unmarked
-
-
 def test_stated_means_mentioned_at_to_the_minute() -> None:
     # #7343: an event's date is not when it was said, and 20 ms inside one shown minute is not later.
     from hindsight_api.engine.consolidation.consolidator import _stated_at
@@ -45,3 +43,32 @@ def test_stated_means_mentioned_at_to_the_minute() -> None:
     assert _stated_at("2023-11-02T12:00:30.5+00:00") == _stated_at("2023-11-02T12:00:00+00:00")
     assert _stated_at("2011-12-19T08:53:00.030+00:00") == _stated_at("2011-12-19T08:53:00.010+00:00")
     assert _stated_at(None) is None
+
+
+def test_future_deadline_does_not_mark_earlier_observation_newer() -> None:
+    from datetime import datetime, timezone
+
+    from hindsight_api.engine.consolidation.consolidator import _build_observations_for_llm, _stated_at
+    from hindsight_api.engine.response_models import MemoryFact
+
+    # Stated Sept 1 about a delivery due Nov 27: occurred_end is in the future,
+    # but a Sept 29 or Nov 16 update is still newer than the Sept 1 statement.
+    scheduled = MemoryFact(
+        id="sched",
+        text="Order due Nov 27",
+        fact_type="observation",
+        mentioned_at="2026-09-01T08:00:00+00:00",
+        occurred_start="2026-09-01T08:00:00+00:00",
+        occurred_end="2026-11-27T00:00:00+00:00",
+    )
+    later_statement = MemoryFact(
+        id="later",
+        text="Stated Nov 20",
+        fact_type="observation",
+        mentioned_at="2026-11-20T08:00:00+00:00",
+    )
+    update_fact_time = _stated_at(datetime(2026, 9, 29, 8, 0, tzinfo=timezone.utc))
+
+    built_sched, built_later = _build_observations_for_llm([scheduled, later_statement], {}, update_fact_time)
+    assert "newer_than_input_facts" not in built_sched
+    assert built_later["newer_than_input_facts"] is True

@@ -261,6 +261,19 @@ def test_a_strategy_overrides_the_source_facts_limits_for_its_scopes():
     assert user.consolidation_source_facts_max_tokens_per_observation == BANK_SOURCE_FACTS_PER_OBS
 
 
+def test_only_a_scope_whose_strategy_sets_a_mission_has_a_mission_of_its_own():
+    config = _config(
+        [
+            {"scopes": [{"tags": ["company:*"]}], "observations_mission": GENERIC},
+            {"scopes": [{"tags": ["team:*"]}], "max_observations_per_scope": 20},
+        ]
+    )
+
+    assert _config_for_scope(config, ["company:acme"]).own_observations_mission is True
+    assert _config_for_scope(config, ["team:sales"]).own_observations_mission is False
+    assert _config_for_scope(config, ["user:dana"]).own_observations_mission is False
+
+
 def test_each_setting_falls_back_on_its_own():
     """Setting one limit must leave the other at the bank-wide value, not at some
     empty default — the strategy only replaces what it names."""

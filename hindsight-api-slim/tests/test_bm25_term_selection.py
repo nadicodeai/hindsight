@@ -38,8 +38,8 @@ class _StubConn:
         return self._rows
 
 
-def _row(ord_: int, df: float, has_lexeme: bool = True) -> dict:
-    return {"ord": ord_, "df": df, "has_lexeme": has_lexeme}
+def _row(ord_: int, df: float, has_lexeme: bool = True, has_stats: bool = True) -> dict:
+    return {"ord": ord_, "df": df, "has_lexeme": has_lexeme, "has_stats": has_stats}
 
 
 # --------------------------------------------------------------------------
@@ -198,6 +198,23 @@ async def test_all_stopwords_falls_back_to_first_n():
     assert result == ["the", "an"]
 
 
+@pytest.mark.asyncio
+async def test_empty_pg_stats_keeps_all_non_stopword_tokens():
+    tokens = ["the", "alpha", "beta", "gamma", "delta", "cav0308"]
+    rows = [
+        _row(1, 0.0, has_lexeme=False, has_stats=False),
+        _row(2, 0.0, has_lexeme=True, has_stats=False),
+        _row(3, 0.0, has_lexeme=True, has_stats=False),
+        _row(4, 0.0, has_lexeme=True, has_stats=False),
+        _row(5, 0.0, has_lexeme=True, has_stats=False),
+        _row(6, 0.0, has_lexeme=True, has_stats=False),
+    ]
+    result = await select_selective_bm25_tokens(
+        _StubConn(rows), tokens, schema="public", table="memory_units", language="english", max_terms=2
+    )
+    assert result == ["alpha", "beta", "gamma", "delta", "cav0308"]
+
+
 # --------------------------------------------------------------------------
 # Integration — real pg_stats document frequencies
 # --------------------------------------------------------------------------
@@ -246,3 +263,79 @@ async def test_selects_rare_term_from_real_pg_stats(pg0_db_url):
     finally:
         await conn.execute(f'DROP TABLE IF EXISTS public."{table}"')
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_ensure_native_search_vector_language_rebuilds_on_change(pg0_db_url, monkeypatch):
+    from sqlalchemy import create_engine, text
+
+    from hindsight_api.config import get_config
+    from hindsight_api.migrations import _ensure_native_search_vector_language
+
+    schema = f"sv_lang_{uuid4().hex[:8]}"
+    engine = create_engine(pg0_db_url)
+    try:
+        with engine.connect() as conn:
+            conn.execute(text(f"CREATE SCHEMA {schema}"))
+            conn.execute(
+                text(
+                    f"""
+                    CREATE TABLE {schema}.memory_units (
+                        id uuid primary key,
+                        fact_type text not null,
+                        text text not null,
+                        context text,
+                        text_signals text,
+                        search_vector tsvector
+                    )
+                    """
+                )
+            )
+            conn.execute(
+                text(
+                    f"""
+                    INSERT INTO {schema}.memory_units (id, fact_type, text, context, text_signals, search_vector)
+                    VALUES (:id, 'world', 'Le fatture dei fornitori sono pagate', NULL, NULL,
+                            to_tsvector('english', 'Le fatture dei fornitori sono pagate'))
+                    """
+                ),
+                {"id": str(uuid4())},
+            )
+            conn.commit()
+
+            from hindsight_api.config import clear_config_cache
+
+            monkeypatch.setenv("HINDSIGHT_API_TEXT_SEARCH_EXTENSION", "native")
+            monkeypatch.setenv("HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE", "italian")
+            clear_config_cache()
+            try:
+                _ensure_native_search_vector_language(conn, schema)
+            finally:
+                monkeypatch.delenv("HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE", raising=False)
+                clear_config_cache()
+
+            matched = conn.execute(
+                text(
+                    f"SELECT search_vector @@ to_tsquery('italian', 'fattura & fornitore') FROM {schema}.memory_units"
+                )
+            ).scalar()
+            assert matched is True
+
+            comment = conn.execute(
+                text(
+                    """
+                    SELECT col_description(c.oid, a.attnum)
+                    FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                    JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'search_vector'
+                    WHERE n.nspname = :schema AND c.relname = 'memory_units'
+                    """
+                ),
+                {"schema": schema},
+            ).scalar()
+            assert comment == "native_language:italian"
+    finally:
+        with engine.connect() as conn:
+            conn.execute(text(f"DROP SCHEMA IF EXISTS {schema} CASCADE"))
+            conn.commit()
+        engine.dispose()
