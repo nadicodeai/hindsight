@@ -1394,3 +1394,23 @@ def test_non_person_append_document_id_is_disjoint_from_pre_migration_id(provide
     assert doc_id == "w:v2:audience:installation:audience:company"
     assert doc_id != "w:audience:installation:audience:company"
     assert doc_id.endswith(":audience:installation:audience:company")
+
+
+def test_parked_retains_never_spool_to_disk_when_inside_platforms_is_set(provider, tmp_path):
+    class _FailingClient(FakeClient):
+        async def aretain_batch(self, **kwargs):
+            raise RuntimeError("503 Service Unavailable")
+
+    instance, _ = provider(AUDIENCES, platform="buzz", user_id="u1", chat_id="dm-1", chat_type="dm", client=_FailingClient())
+    for i in range(7):
+        instance.sync_turn(f"In confidence, my surgery is on day {i + 1}", "Noted.")
+        instance._retain_queue.join()
+    status = instance._retain_status()
+    instance.shutdown()
+
+    spool_dir = tmp_path / "hindsight" / "unsent-retains"
+    files = list(spool_dir.glob("*")) if spool_dir.is_dir() else []
+    assert files == []
+    assert instance._retains_parked == 0
+    assert instance._retains_dropped > 0
+    assert "kept on disk" not in status

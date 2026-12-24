@@ -1681,3 +1681,64 @@ def test_a_retain_op_the_server_finished_cancelled_or_forgot_is_no_longer_awaite
 
     instance, _ = provider({}, client=_Client())
     assert instance._is_retain_op_complete("hermes", "op-1") is done
+
+
+def test_sync_turn_drops_synthetic_nudge_and_keeps_original_user_request(provider):
+    instance, fake = provider({})
+    request = "Rossi's discount is 18% from January. Update every open quote."
+    nudge = "You've reached the maximum number of tool-calling iterations allowed."
+    messages = [
+        {"role": "user", "content": request},
+        {"role": "assistant", "content": "Checking quotes..."},
+        {"role": "user", "display_kind": "synthetic_nudge", "content": nudge},
+        {"role": "assistant", "content": "Updated 3 quotes."},
+    ]
+    instance.sync_turn(request, "Updated 3 quotes.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    texts = [m["content"] for m in retained]
+    assert any(request in t for t in texts)
+    assert not any(nudge in t for t in texts)
+
+
+def test_sync_turn_keeps_original_request_and_mid_turn_redirect(provider):
+    instance, fake = provider({})
+    request = "Rossi's discount is 18% from January. Update every open quote."
+    correction = "Only the ones from December."
+    messages = [
+        {"role": "user", "content": request},
+        {"role": "assistant", "content": "Starting..."},
+        {"role": "user", "content": correction},
+        {"role": "assistant", "content": "Updated December quotes."},
+    ]
+    instance.sync_turn(request, "Updated December quotes.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    texts = [m["content"] for m in retained]
+    assert any(request in t for t in texts)
+    assert any(correction in t for t in texts)
+
+
+def test_sync_turn_strips_skill_body_using_clean_user_content(provider):
+    instance, fake = provider({})
+    request = "Rossi's discount is 18% from January. Update every open quote."
+    skill_body = "SECRET SKILL BODY INSTRUCTIONS THAT MUST NOT BE RETAINED"
+    expanded = (
+        '[IMPORTANT: The user has invoked the "quotes" skill, indicating they want '
+        f"you to follow its instructions. The full skill content is loaded below.]\n\n"
+        f"{skill_body}\n\n"
+        f"The user has provided the following instruction alongside the skill invocation: {request}"
+    )
+    messages = [
+        {"role": "user", "content": expanded},
+        {"role": "assistant", "content": "Done."},
+    ]
+    instance.sync_turn(request, "Done.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    texts = [m["content"] for m in retained]
+    assert any(request in t for t in texts)
+    assert not any(skill_body in t for t in texts)

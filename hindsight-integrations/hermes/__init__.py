@@ -246,7 +246,70 @@ _ANOTHER_AGENT = "Another agent"
 # delegation result (agent/turn_empty_response._MACHINERY_DISPLAY_KINDS; the plugin can't import
 # gateway/). Saved, the user seemed to have written runtime output (#7594). "hidden" is not one:
 # a human's widget input is hidden too.
-_NOTICE_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
+_NOTICE_DISPLAY_KINDS = frozenset(
+    {"internal_notification", "process_complete", "async_delegation_complete", "synthetic_nudge"}
+)
+_SKILL_SCAFFOLD_PREFIXES = (
+    '[IMPORTANT: The user has invoked the "',
+    '[IMPORTANT: The "',
+)
+
+
+def _is_notice_row(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    if message.get("display_kind") in _NOTICE_DISPLAY_KINDS:
+        return True
+    dm = message.get("display_metadata")
+    if isinstance(dm, dict):
+        if dm.get("display_kind") in _NOTICE_DISPLAY_KINDS:
+            return True
+        frame = dm.get("frame")
+        if frame == "model_only" or (isinstance(frame, dict) and frame.get("kind") == "model_only"):
+            return True
+    return False
+
+
+def _turn_slice(transcript: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
+    if not transcript:
+        return []
+    clean_u = _content_text(_strip_injected_from({"role": "user", "content": user_content or ""}).get("content")).strip()
+    user_indices = [i for i, m in enumerate(transcript) if isinstance(m, dict) and m.get("role") == "user"]
+    if not user_indices:
+        return list(transcript)
+
+    start: int | None = None
+    strip_skill = False
+
+    last_user_idx = user_indices[-1]
+    last_user = transcript[last_user_idx]
+    if _is_notice_row(last_user) and last_user.get("display_kind") != "synthetic_nudge":
+        last_text = _content_text(_strip_injected_from(last_user).get("content")).strip()
+        if not clean_u or last_text == clean_u:
+            start = last_user_idx
+
+    if start is None and clean_u:
+        for i in reversed(user_indices):
+            msg = transcript[i]
+            if _is_notice_row(msg):
+                continue
+            cleaned_text = _content_text(_strip_injected_from(msg).get("content")).strip()
+            if cleaned_text == clean_u:
+                start = i
+                break
+            if cleaned_text.startswith(_SKILL_SCAFFOLD_PREFIXES) and clean_u in cleaned_text:
+                start = i
+                strip_skill = True
+                break
+
+    if start is None:
+        non_notice = [i for i in user_indices if not _is_notice_row(transcript[i])]
+        start = non_notice[-1] if non_notice else last_user_idx
+
+    sliced = [dict(m) if isinstance(m, dict) else m for m in transcript[start:]]
+    if strip_skill and sliced and isinstance(sliced[0], dict):
+        sliced[0]["content"] = user_content
+    return sliced
 
 
 def _content_text(content: Any) -> str:
@@ -291,7 +354,7 @@ def _clean_messages(messages: List[Any], bot_label: str | None = None, *, tool_o
         if not isinstance(message, dict):
             out.append(_strip_injected_from(message))
             continue
-        if message.get("role") == "user" and message.get("display_kind") in _NOTICE_DISPLAY_KINDS:
+        if _is_notice_row(message):
             continue
         row = _strip_injected_from(message)
         if row.get("tool_calls"):
@@ -2007,6 +2070,13 @@ class HindsightMemoryProvider(MemoryProvider):
             )
             self._retains_parked += len(retains)
         else:
+            if getattr(self, "_audience", False):
+                logger.warning(
+                    "Hindsight could not save %d retain(s) to %s because %s; dropped (spool disabled with inside_platforms)",
+                    len(retains),
+                    self._endpoint(),
+                    why,
+                )
             self._retains_dropped += len(retains)
 
     def _endpoint(self) -> str:
@@ -3673,7 +3743,9 @@ class HindsightMemoryProvider(MemoryProvider):
             return ""
         return thoughts_block(thoughts) if thoughts else ""
 
-    def _sync_session_turn(self, transcript: list[dict[str, Any]], bot_label: str | None) -> bool:
+    def _sync_session_turn(
+        self, transcript: list[dict[str, Any]], bot_label: str | None, user_content: str = ""
+    ) -> bool:
         """Send the finished turn into the session; False when there is no session to send it to."""
         link = self._session()
         if link is None:
@@ -3684,7 +3756,7 @@ class HindsightMemoryProvider(MemoryProvider):
         # Ids first, then the shared cleanup (as the per-turn retain does): a dropped row must not
         # shift the ids of the rows after it.
         turn = _clean_turn(
-            turn_messages(transcript, self._turn_label(), self._sent_calls),
+            turn_messages(_turn_slice(transcript, user_content), self._turn_label(), self._sent_calls, start=0),
             bot_label,
             tool_outputs=self._retain_tool_outputs,
         )
@@ -4076,10 +4148,10 @@ class HindsightMemoryProvider(MemoryProvider):
             {"role": "assistant", "content": assistant_content or ""},
         ]
         bot_label = _bot_label(turn_author)
-        if not self._shutting_down.is_set() and self._sync_session_turn(transcript, bot_label):
-            self._retain_turn_to_extra_banks(transcript, bot_label)
+        if not self._shutting_down.is_set() and self._sync_session_turn(transcript, bot_label, user_content):
+            self._retain_turn_to_extra_banks(transcript, bot_label, user_content)
             return
-        turn = _clean_turn(turn_messages(transcript, 0), bot_label)
+        turn = _clean_turn(turn_messages(_turn_slice(transcript, user_content), 0, start=0), bot_label)
         why = (
             "auto_retain disabled"
             if not self._auto_retain
@@ -4168,14 +4240,16 @@ class HindsightMemoryProvider(MemoryProvider):
             self._session_turns.clear()
             self._last_retained_turn_count = 0
 
-    def _retain_turn_to_extra_banks(self, transcript: list[dict[str, Any]], bot_label: str | None) -> None:
+    def _retain_turn_to_extra_banks(
+        self, transcript: list[dict[str, Any]], bot_label: str | None, user_content: str = ""
+    ) -> None:
         """The live session saves the turn into the primary bank only. The other write banks
         (``mirror_to_own_bank``, ``additional_banks``) get it as before, one retain per turn appended to
         the session's document. Not buffered: the buffer is flushed to every bank, the primary included."""
         extra = [bank for bank in self._write_bank_ids if bank != self._bank_id]
         if not extra or not self._auto_retain:
             return
-        turn = _clean_turn(turn_messages(transcript, 0), bot_label)
+        turn = _clean_turn(turn_messages(_turn_slice(transcript, user_content), 0, start=0), bot_label)
         if turn.skipped:
             return
         audience = self._turn_audience.get(self._shared_with)
@@ -4804,8 +4878,11 @@ class HindsightMemoryProvider(MemoryProvider):
 
     def _write_spool_file(self, retains: list[_PendingRetain], ops: list[_UnsettledOp]) -> Path | None:
         """Write *retains* and unsettled *ops* to one file the next initialize() sends; None when
-        the disk refused it. Owner-only: it holds the user's conversation. Past
-        _UNSENT_RETAINS_FILE_LIMIT files the oldest go, so a long outage stays bounded (#7038)."""
+        the disk refused it or audience isolation forbids spooling. Owner-only: it holds the user's
+        conversation. Past _UNSENT_RETAINS_FILE_LIMIT files the oldest go, so a long outage stays
+        bounded (#7038)."""
+        if getattr(self, "_audience", False):
+            return None
         folder = get_hermes_home().joinpath(*_UNSENT_RETAINS_DIR)
         payload = _SpoolFile(retains=retains, unsettled_ops=ops)
         try:
