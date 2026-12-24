@@ -343,7 +343,7 @@ def test_the_session_saves_a_turn_cleaned_exactly_like_the_per_turn_retain(provi
     sent = server.bodies[-1]["messages"]
     assert _ids(sent) == ["t1:0", "t1:1", "t1:2", "t1:3"]
     note = "[Attached: @file:notes.md. Written by its own author; its content is not retained here.]"
-    assert sent[0]["content"] == f"CI Agent: read this @file:notes.md\n\n{note}"
+    assert sent[0]["content"] == f"Another agent (CI Agent): read this @file:notes.md\n\n{note}"
     assert json.loads(sent[1]["tool_calls"][0]["function"]["arguments"]) == {"url": "https://a.example"}
     assert sent[3]["content"] == "Done."
     retained = [m["content"] for m in json.loads(fake.retains[0]["items"][0]["content"])]

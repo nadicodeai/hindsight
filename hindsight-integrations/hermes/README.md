@@ -338,35 +338,31 @@ recalls everything in a chat without topics. Values are used as they are, not cl
 | Key | Default | Description |
 |-----|---------|-------------|
 | `recall_budget` | `mid` | Recall thoroughness: `low` / `mid` / `high` |
-| `reflect_budget` | same as `recall_budget` | Reflect thoroughness for the `hindsight_reflect` tool and `recall_prefetch_method: reflect`: `low` / `mid` / `high`. Keep it `low` on a large bank where a `mid` reflect runs past the server's timeout, while recall stays `mid`. |
+| `reflect_budget` | same as `recall_budget` | Reflect thoroughness for the `long_term_memory_reflect` tool and `recall_prefetch_method: reflect`: `low` / `mid` / `high`. Keep it `low` on a large bank where a `mid` reflect runs past the server's timeout, while recall stays `mid`. |
 | `recall_prefetch_method` | `recall` | Auto-recall method: `recall` (raw facts) or `reflect` (LLM synthesis) |
 | `recall_max_tokens` | `4096` | Maximum tokens for recall results |
 | `recall_max_tokens_mode` | `per_bank` | With several recall banks: `per_bank` gives each bank the full `recall_max_tokens`; `split` divides it evenly across the banks searched, so the total stays under it |
 | `recall_max_input_chars` | `800` | Maximum input query length for auto-recall |
 | `recall_prompt_preamble` | — | Custom preamble for recalled memories in context |
-| `recall_query_strip_patterns` | — | Regexes, one per line (or a JSON list): lines of the incoming message that match any of them are removed from the auto-recall query before `recall_max_input_chars` is applied. Use it for boilerplate that repeats on every message, such as a provenance header, which would otherwise fill the query and make recall find nothing. If every line matches, the full message is used. The message the model sees is unchanged, and the `hindsight_recall` tool is not affected. |
+| `recall_query_strip_patterns` | — | Regexes, one per line (or a JSON list): lines of the incoming message that match any of them are removed from the auto-recall query before `recall_max_input_chars` is applied. Use it for boilerplate that repeats on every message, such as a provenance header, which would otherwise fill the query and make recall find nothing. If every line matches, the full message is used. The message the model sees is unchanged, and the `long_term_memory_search` tool is not affected. |
 | `session_context` | — | Mental models and pages to add to the system prompt when a session starts, in the order listed: a JSON list or comma-separated text of `mental_model:<id>` or `page:<id>` (a bare id is a mental model). Each is read once per session (no LLM call, 5 s limit) and stays the same for the whole session, so prompt caching keeps working; an update shows up in the next session. One that cannot be read is skipped with a warning. In `local_embedded` mode it is skipped when the local daemon is not running yet. |
 | `recall_tags` | — | Tags to filter when searching memories: a JSON list (e.g. `["project-x", "team"]`) or comma-separated text (`"project-x, team"`). Accepts the [tag placeholders](#tag-placeholders). |
 | `recall_tags_match` | `any` | Tag matching mode: `any` / `all` / `any_strict` / `all_strict` |
-| `recall_exclude_tags` | — | Tags to keep out of recall (auto-recall and the `hindsight_recall` tool), as a JSON list or comma-separated text (e.g. `"draft, scratch"`). A memory carrying any of them is skipped but stays in the bank; untagged memories and other tags are unaffected. Combines with `recall_tags`; does not apply to reflect. Accepts the [tag placeholders](#tag-placeholders). |
-| `reflect_tags` | — | Tags that scope what reflect reasons over (the `hindsight_reflect` tool and `recall_prefetch_method: reflect`), as a JSON list or comma-separated text. Unset, reflect uses the whole bank; `recall_tags` does not apply to reflect. Accepts the [tag placeholders](#tag-placeholders). |
+| `recall_exclude_tags` | — | Tags to keep out of recall (auto-recall and the `long_term_memory_search` tool), as a JSON list or comma-separated text (e.g. `"draft, scratch"`). A memory carrying any of them is skipped but stays in the bank; untagged memories and other tags are unaffected. Combines with `recall_tags`; does not apply to reflect. Accepts the [tag placeholders](#tag-placeholders). |
+| `reflect_tags` | — | Tags that scope what reflect reasons over (the `long_term_memory_reflect` tool and `recall_prefetch_method: reflect`), as a JSON list or comma-separated text. Unset, reflect uses the whole bank; `recall_tags` does not apply to reflect. Accepts the [tag placeholders](#tag-placeholders). |
 | `reflect_tags_match` | `any` | Tag matching mode for `reflect_tags` |
-| `recall_types` | `observation` | Fact types surfaced by recall (both auto-recall and the `hindsight_recall` tool). Comma-separated string or JSON list. **Default narrowed to `observation` only** (see "Behavior change" below). Set to `observation,world,experience` to also include raw facts. |
-| `recall_min_scores` | — | Minimum relevance per score field, as a JSON object (e.g. `{"reranker": 0.25}` or `{"semantic": 0.5}`). Applies to both auto-recall and the `hindsight_recall` tool. See the tip below. |
+| `recall_types` | `world,experience,observation` | Fact types surfaced by recall (both auto-recall and the `long_term_memory_search` tool). Comma-separated string or JSON list. Defaults to every type, as Hindsight's own recall does, with `prefer_observations` (see "Recall types" below). Set to `observation` to recall consolidated observations only. |
+| `recall_min_scores` | — | Minimum relevance per score field, as a JSON object (e.g. `{"reranker": 0.25}` or `{"semantic": 0.5}`). Applies to both auto-recall and the `long_term_memory_search` tool. See the tip below. |
 | `auto_recall` | `true` | Automatically recall memories before each turn |
-| `recall_cron` | `false` | Also auto-recall in scheduled (cron) runs. Off by default: Hermes starts every cron prompt with a fixed notice longer than `recall_max_input_chars`, so the recall would search for that notice instead of the job and inject unrelated memories. The `hindsight_recall` and `hindsight_reflect` tools still work in cron runs. |
+| `recall_cron` | `false` | Also auto-recall in scheduled (cron) runs. Off by default: Hermes starts every cron prompt with a fixed notice longer than `recall_max_input_chars`, so the recall would search for that notice instead of the job and inject unrelated memories. The `long_term_memory_search` and `long_term_memory_reflect` tools still work in cron runs. |
 | `recall_sync` | `false` | Recall synchronously against the *current* message each turn (higher relevance, adds recall latency). Default off: recall runs in the background and is injected on the next turn. The first message of a session starts its own recall and waits up to 3s for it, since nothing ran before it; a slower server leaves that message without memory and injects the result on the next turn. |
-| `recall_indicator` | `true` | Show a `💭 Hindsight — recalled N memories` status line when auto-recall injects memory. Turn off for customer-facing agents. |
+| `recall_indicator` | `true` | Show a `💭 Nadia long-term memory — recalled N memories` status line when auto-recall injects memory. Turn off for customer-facing agents. |
 
-Each recalled memory, in auto-recall and in the `hindsight_recall` tool, carries its dates so the model can tell an old fact from a fresh one: `- <text> (mentioned: 2026-10-18) [occurred: 2026-09-01 → 2026-09-03]`. `mentioned` is when the fact was stated, `occurred` is when the event itself happened. Dates are shown in Hermes' configured timezone; a memory without a date shows none.
+Each recalled memory, in auto-recall and in the `long_term_memory_search` tool, carries its dates so the model can tell an old fact from a fresh one: `- <text> (mentioned: 2026-10-18) [occurred: 2026-09-01 → 2026-09-03]`. `mentioned` is when the fact was stated, `occurred` is when the event itself happened. Dates are shown in Hermes' configured timezone; a memory without a date shows none.
 
-> **Behavior change — `recall_types` defaults to `observation` only.**
+> **Recall types.** Recall asks for every fact type, as Hindsight's own recall does by default, with `prefer_observations`: a raw `world` / `experience` fact is recalled as soon as it is retained, and once an [observation](https://hindsight.vectorize.io/developer/observations) consolidates it, the observation is returned in its place. A fact whose consolidation has not run yet, or failed, is still recalled.
 >
-> Previously recall returned all three fact types. It now returns only observations.
->
-> Per [Hindsight's docs](https://hindsight.ai/oss/developer/observations), observations are the **consolidated** knowledge layer Hindsight builds on top of raw facts: deduplicated beliefs grounded in evidence, refined as new facts arrive, with proof counts and freshness signals. Raw `world` / `experience` facts are the individual supporting evidence that feeds them. For per-turn context injection, observations are denser per token and avoid feeding the model multiple raw facts that one observation already summarizes.
->
-> Restore the broad recall with `"recall_types": "observation,world,experience"` (string or JSON list) in `~/.hermes/hindsight/config.json`. This applies to **both** auto-recall and the `hindsight_recall` tool — both read the same `recall_types` setting (the tool schema has no per-call `types` argument), so narrowing the default narrows both paths.
+> Narrow it with `"recall_types": "observation"` (string or JSON list) in `~/.hermes/hindsight/config.json`. This applies to **both** auto-recall and the `long_term_memory_search` tool, which read the same setting.
 
 > **Tip — `recall_min_scores` against off-topic recall.** Recall ranks, it does not judge relevance: a question
 > unrelated to anything stored still comes back with up to `recall_max_tokens` of the least-bad memories. The
@@ -382,7 +378,7 @@ Each recalled memory, in auto-recall and in the `hindsight_recall` tool, carries
 
 ### Pages
 
-Pages are documents Hindsight writes from the bank's memories and keeps up to date, each answering one question. The agent reaches them through tools only; nothing is injected automatically. To put a page in every session's system prompt, use `session_context`.
+Pages are documents Hindsight writes from the bank's memories and keeps up to date, each answering one question. The agent reaches them through tools only; nothing is injected automatically. To put a page in every session's system prompt, use `session_context`. With `inside_platforms` set, the page tools and `session_context` are off whatever their settings say: a page or a mental model is written from the whole bank, every audience's memories together, and an inside conversation reads only what its audience may.
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -406,9 +402,9 @@ the sessions API, or the checkpoint before Hermes compresses a conversation):
 | Key | Default | Description |
 |-----|---------|-------------|
 | `auto_retain` | `true` | Automatically retain conversation turns. Sub-agent (`delegate_task`) runs are never auto-retained, and kanban workers only with `retain_kanban`; their parent session keeps its own turns. |
-| `retain_cron` | `false` | Also auto-retain scheduled (cron) runs. Off by default, so job output stays out of the user's memory; the `hindsight_retain` tool still works in cron runs. |
-| `retain_kanban` | `false` | Let kanban workers write to memory: auto-retain of their turns, the `hindsight_retain` tool and the copy of built-in memory writes. Off by default, so a worker recalls and reflects on its profile's bank but never writes to it. Turn it on when the workers' runs are the only record of their work. Every run on a task appends to one document per task and profile (`kanban-<task>-<profile>`, tagged `kanban:<task>`), so the task card each run repeats is not stored again as new. |
-| `mirror_builtin_memory` | `true` | Copy built-in memory writes (`MEMORY.md`, `USER.md` adds and replaces) into the bank, tagged `builtin-memory`. Turn it off to keep those notes out of a curated bank; the `hindsight_retain` tool and auto-retain are not affected. |
+| `retain_cron` | `false` | Also auto-retain scheduled (cron) runs. Off by default, so job output stays out of the user's memory; the `long_term_memory_save` tool still works in cron runs. |
+| `retain_kanban` | `false` | Let kanban workers write to memory: auto-retain of their turns, the `long_term_memory_save` tool and the copy of built-in memory writes. Off by default, so a worker recalls and reflects on its profile's bank but never writes to it. Turn it on when the workers' runs are the only record of their work. Every run on a task appends to one document per task and profile (`kanban-<task>-<profile>`, tagged `kanban:<task>`), so the task card each run repeats is not stored again as new. |
+| `mirror_builtin_memory` | `true` | Copy built-in memory writes (`MEMORY.md`, `USER.md` adds and replaces) into the bank, tagged `builtin-memory`. Turn it off to keep those notes out of a curated bank; the `long_term_memory_save` tool and auto-retain are not affected. |
 | `retain_async` | `true` | Process retain asynchronously on the Hindsight server |
 | `retain_every_n_turns` | `1` | Retain every N turns (1 = every turn) |
 | `retain_context` | `conversation between Hermes Agent and the User` | Context label for retained memories. A sentence saying that what a tool fetched belongs to its source, not to the User or the agent, is always added after it |
@@ -416,8 +412,8 @@ the sessions API, or the checkpoint before Hermes compresses a conversation):
 | `observation_scopes` | `shared` | How observations are grouped by tag during consolidation: `shared` (one scope for the whole bank, so observations merge across sessions; the `session:`/`parent:` tags stay on the facts for filtering), `combined` (one scope per exact tag set, which here means one per session), `per_tag` (one pass per tag), `all_combinations` (every tag subset, expensive), or a JSON list of tag lists for custom scopes (e.g. `[["user:alice"], ["project-x"]]`). |
 | `retain_source` | — | Opt-in `metadata.source` attached to retained memories (identifies the storing client, e.g. `hermes`). Empty by default — no attribution tag ships unless you set it. |
 | `retain_strategy` | — | Named retain strategy sent with every stored item (`HINDSIGHT_RETAIN_STRATEGY`). The bank must define it under `retain_strategies`; an unknown name is ignored by the server. Empty lets the bank decide. |
-| `retain_indicator` | `true` | Show a `💭 Hindsight — saving to memory…` status line when a turn is saved (or that earlier saves failed, so a broken save path is not silent). Turn off for customer-facing agents. |
-| `retain_user_prefix` | `User` | Label used before user turns in auto-retained transcripts. (see [What gets saved](#retain) for a turn another agent wrote) |
+| `retain_indicator` | `true` | Show a `💭 Saving to Nadia long-term memory…` status line when a turn is saved (or that earlier saves failed, so a broken save path is not silent). Turn off for customer-facing agents. |
+| `retain_user_prefix` | `User` | Label used before user turns in auto-retained transcripts. A turn Hermes marks as written by another agent gets the role `Another agent` and the label `Another agent (<her name>)` instead, her name on one short line |
 | `retain_assistant_prefix` | `Assistant` | Label used before assistant turns in auto-retained transcripts. The tools the agent called that turn go just before it, as one `Tool call: name(url, ...)` line each, so a reply that summarises a page or video is not stored as the agent's or the user's own experience |
 | `prefetch_waits_for_retain` | `true` | Before the background recall for the next turn, wait until the turn just saved can be found, so recall includes it. Runs off the reply path and adds no response time. |
 | `prefetch_retain_drain_timeout` | `10` | Most seconds that background recall waits for the save above before recalling anyway |
@@ -430,7 +426,7 @@ the sessions API, or the checkpoint before Hermes compresses a conversation):
 - If the server accepts a save and its processing fails later, the plugin asks the server to retry it, up to 3 times. It checks before each new save; operations still running at exit are checked by the next session.
 - If the bank keeps no document text (`store_document_text` off), it can't append to a session document. The plugin then stops appending and stores the turns in a separate document per process instead.
 - Any other 4xx (a 400 or 422, say: the server refused the save itself) is logged and the save is dropped.
-- Saves still unsent when Hermes exits (queued, failed, or not finished within 10 seconds) are written to `~/.hermes/hindsight/unsent-retains/`, and Hermes shows how many. The next session sends them first, to the banks they were meant for. The files are readable by you only, and past 200 files the oldest are deleted. A save that was mid-send at exit may be sent again; with `retain_async` on, the server treats that as a replay. A hard crash (`kill -9`, power loss) can still lose saves that were not written there yet.
+- Saves still unsent when Hermes exits (queued, failed, or not finished within 10 seconds) are written to `~/.hermes/hindsight/unsent-retains/`, and Hermes shows how many. The next session sends them first, to the banks they were meant for. The files are readable by you only, and past 200 files the oldest are deleted. A save that was mid-send at exit may be sent again; with `retain_async` on, the server treats that as a replay. A hard crash (`kill -9`, power loss) can still lose saves that were not written there yet. With `inside_platforms` set, nothing is written there: saves still unsent at exit are dropped with a warning, since a file kept in the home would be sent after its contact was forgotten, and from whichever profile's home the process exited in.
 
 **Context compression.** Every turn is already saved as it happens, so a normal compression loses nothing. With Hermes' `compression.checkpoint_required: true`, the plugin also saves the messages about to be compressed, and waits for the server to confirm, before Hermes compresses them. The save goes into its own document tagged `checkpoint:pre-compress`, and waits up to `timeout` seconds; raise `timeout` if your server's retain takes longer. If that save fails or times out, Hermes keeps the full conversation and does not compress. Kanban workers without `retain_kanban` cannot write, so with that setting Hermes never compresses their conversations.
 
@@ -483,16 +479,16 @@ Available in `hybrid` and `tools` memory modes:
 
 | Tool | Description |
 |------|-------------|
-| `hindsight_retain` | Store information with auto entity extraction; supports optional per-call `tags` |
-| `hindsight_recall` | Multi-strategy search (semantic + entity graph) |
-| `hindsight_reflect` | Cross-memory synthesis (LLM-powered) |
+| `long_term_memory_save` | Store information with auto entity extraction; supports optional per-call `tags` |
+| `long_term_memory_search` | Multi-strategy search (semantic + entity graph) |
+| `long_term_memory_reflect` | Cross-memory synthesis (LLM-powered) |
 | `hindsight_search_pages` | Find pages about a topic: one line per page with name, id and opening text (`page_tools`) |
 | `hindsight_read_page` | Read one page in full (`page_tools`) |
 | `hindsight_list_pages` | Every page and folder by name and id (`page_tools`) |
 | `hindsight_create_page` | Create a page from a name and a question, only when the user asks (`page_create_tool`, off by default) |
 
 The model is told to fix wrong memories: when the user says a memory is wrong or out of date, or the
-model finds one is, it stores the correction with `hindsight_retain` (what memory said, what is true
+model finds one is, it stores the correction with `long_term_memory_save` (what memory said, what is true
 now, and why). The newer fact then replaces the old one when Hindsight rebuilds its observations.
 
 ## Environment Variables
@@ -513,6 +509,8 @@ These are used whenever the matching config key is not set:
 | `HINDSIGHT_EMBED_PORT_HEALTH_GRACE_TIMEOUT` | Daemon health-check grace in seconds; wins over `port_health_grace_timeout` |
 | `HINDSIGHT_RETAIN_TAGS` | Default tags on retained memories (`retain_tags`) |
 | `HINDSIGHT_RETAIN_OBSERVATION_SCOPES` | Observation scopes (`observation_scopes`) |
+| `HINDSIGHT_AUDIENCE_RESOLVER` | With `HINDSIGHT_INSIDE_PLATFORMS`, `module:function` asked who an inside conversation is said to (`audience_resolver`): it is called with `platform`, `chat_id` and `setting` (the profile's scoped setting reader) and returns `everyone` when everyone in the company can read the conversation, `the agents` when it is a verified single-person conversation (direct message or Solo chat with one human participant) kept with the company's agents, and anything else for a conversation that stays with its own people. Each company memory is tagged `audience:company`, `audience:person:<person_id>` (when a verified single-person conversation or the owner's window resolves to a canonical company person via `speaker_resolver`), `audience:<platform>:<chat_id>` (the conversation's own people; also when the resolver fails or reports multiple humans) or `audience:installation` (unverified window, terminal and scheduled tasks). Every conversation recalls the company memory with `audience:company` and its own audience (`any_strict`), plus any adopted `earlier_person_ids` (and `audience:installation` for the owner's window) when scoped to `audience:person:<person_id>`; a scheduled task recalls only `audience:company`, since its result can be delivered anywhere. The provider places each memory's observations itself, whatever `observation_scopes` says: within its own audience, and also in `audience:company` for verified single-person conversations (`the agents`, outside-channel DMs for recognized colleagues, and the owner's own conversations), which the server consolidates under the brief a `consolidation_strategies` entry claiming that scope gives it. A private channel's or multi-human chat's stay within its audience; an outside person's bank uses `shared` |
+| `HINDSIGHT_SPEAKER_RESOLVER` | With `HINDSIGHT_INSIDE_PLATFORMS`, `module:function` asked who is speaking on initialization and on each turn (`speaker_resolver`): it receives the platform, sender, chat, session, parent session, agent context, turn message and `setting`, and returns a dict with `inside`, optional `owner`, canonical `speaker` name, company `groups`, `person` id, optional canonical `person_id` and `earlier_person_ids` (for person-scoped cross-surface recall), and effective `platform`/`chat_type`/`chat_id` (for relayed turns). Recognized company people in verified single-person conversations write to and recall from the company bank under `audience:person:<person_id>` with their canonical name and groups, while deactivated or outside senders stay in their own contact bank |
 | `HINDSIGHT_RETAIN_SOURCE` | `metadata.source` on retained memories (`retain_source`) |
 | `HINDSIGHT_RETAIN_STRATEGY` | Named retain strategy (`retain_strategy`) |
 | `HINDSIGHT_RETAIN_USER_PREFIX` | Label before user turns (`retain_user_prefix`) |
@@ -527,12 +525,22 @@ These are used **only when there is no config file at all**. Once `hermes memory
 | `HINDSIGHT_BUDGET` | Recall budget (`recall_budget`) |
 | `HINDSIGHT_REFLECT_BUDGET` | Reflect budget (`reflect_budget`) |
 | `HINDSIGHT_RETAIN_CONTEXT` | Label stored with each retained conversation (`retain_context`) |
-| `HINDSIGHT_RETAIN_INDICATOR` | `false` hides the "saving to memory" status line (`retain_indicator`) |
+| `HINDSIGHT_RETAIN_INDICATOR` | `false` hides the "Saving to Nadia long-term memory" status line (`retain_indicator`) |
 | `HINDSIGHT_RECALL_INDICATOR` | `false` hides the "recalled N memories" status line (`recall_indicator`) |
 | `HINDSIGHT_RECALL_SYNC` | `true` recalls against the current message before answering (`recall_sync`) |
 | `HINDSIGHT_SESSIONS_API` | `false` retains each turn instead of using the sessions API (`sessions_api`) |
 | `HINDSIGHT_THOUGHTS` | `true` turns on the live session's checks and thoughts (`thoughts`) |
 | `HINDSIGHT_RETAIN_TOOL_OUTPUTS` | `true` sends tool output to Hindsight with the conversation (`retain_tool_outputs`) |
+| `HINDSIGHT_RECALL_CRON` | `true` auto-recalls in scheduled (cron) runs too (`recall_cron`) |
+| `HINDSIGHT_RECALL_QUERY_STRIP_PATTERNS` | Lines to drop from the auto-recall query: a JSON list of regular expressions, or one per line (`recall_query_strip_patterns`) |
+| `HINDSIGHT_RECALL_MAX_TOKENS_MODE` | `split` shares `recall_max_tokens` across the banks one recall searches (`recall_max_tokens_mode`) |
+
+One exception: a variable the administrator's managed `.env` pins (Hermes's `managed_dotenv_keys`) wins
+over the config file, for `mode`, `retain_tags`, `retain_context`, the two indicators, `recall_sync`,
+`sessions_api`, `thoughts`, `recall_cron`, `recall_query_strip_patterns`, `recall_max_tokens_mode`, `inside_platforms`,
+`observation_scopes`, `retain_cron`, `audience_resolver`, `public_audiences_resolver`, `speaker_resolver` and `api_url`, so no profile's file can undo them, a `chats`
+entry included. With `inside_platforms` set, a configured retain tag cannot begin with `by:`, `agent:` or `audience:`:
+who said a memory, to which agent and who may read it are the provider's to write.
 
 ## Client Version
 
@@ -556,7 +564,7 @@ The provider works across every gateway platform. Hermes builds a fresh agent pe
 provider is re-initialized with it, so auto-recall runs for each turn regardless of platform.
 
 Two settings are worth turning off for customer-facing bots: `recall_indicator` and
-`retain_indicator`, which otherwise print a `💭 Hindsight` status line into the user's channel.
+`retain_indicator`, which otherwise print a `💭` Nadia long-term memory status line into the user's channel.
 
 To use different settings in different chats, topics or platforms, see [Per-chat settings](#per-chat-settings--chats).
 

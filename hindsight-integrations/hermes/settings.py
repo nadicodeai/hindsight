@@ -173,11 +173,22 @@ def _compile_line_patterns(value: Any) -> list[re.Pattern[str]]:
 
 
 def _strip_query_lines(query: str, patterns: list[re.Pattern[str]]) -> str:
-    """Drop the query lines any pattern matches (#5639). If nothing would be left, keep the query
-    as it was: a too-broad pattern then degrades to the old behaviour instead of disabling recall."""
+    """Drop query blocks (MULTILINE/DOTALL patterns) and lines any pattern matches (#5639). If nothing
+    would be left, keep the query as it was: a too-broad pattern then degrades to the old behaviour
+    instead of disabling recall."""
     if not patterns:
         return query
-    kept = "\n".join(line for line in query.splitlines() if not any(p.search(line) for p in patterns)).strip()
+    text = query
+    line_patterns: list[re.Pattern[str]] = []
+    for pattern in patterns:
+        if pattern.flags & (re.MULTILINE | re.DOTALL):
+            text = pattern.sub("", text)
+        else:
+            line_patterns.append(pattern)
+    if line_patterns:
+        kept = "\n".join(line for line in text.splitlines() if not any(p.search(line) for p in line_patterns)).strip()
+    else:
+        kept = text.strip()
     return kept or query
 
 
@@ -247,15 +258,19 @@ def _clears_min_scores(result: Any, floors: dict[str, float]) -> bool:
     return all((value := getattr(scores, name, None)) is not None and value >= floor for name, floor in floors.items())
 
 
-def _filter_by_min_scores(results: list[Any], floors: dict[str, float]) -> list[Any]:
+def _filter_by_min_scores(results: list[Any], floors: dict[str, float] | None) -> list[Any]:
     """The results of one bank's recall that clear *floors* (see ``_clears_min_scores``).
 
     When no result carries a ``reranker`` score, the server ranked them without a pointwise
     reranker (a failover to ``rrf``) and ignored ``min_scores.reranker`` itself: the reranker
     floor is dropped too, or every result fails it and the reranker outage blanks recall (#7384).
     The other floors still apply."""
+    if not floors or not results:
+        return results
     if "reranker" in floors and all(getattr(getattr(r, "scores", None), "reranker", None) is None for r in results):
         floors = {name: floor for name, floor in floors.items() if name != "reranker"}
+        if not floors:
+            return results
     return [r for r in results if _clears_min_scores(r, floors)]
 
 

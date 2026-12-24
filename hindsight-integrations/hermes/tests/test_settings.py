@@ -104,3 +104,14 @@ def test_min_client_version_is_the_declared_floor():
     deps = tomllib.loads((Path(__file__).parents[1] / "pyproject.toml").read_text())["project"]["dependencies"]
     floors = {d.split(">=")[0]: d.split(">=")[1].split(",")[0] for d in deps}
     assert floors["hindsight-client"] == floors["hindsight-embed"] == _MIN_CLIENT_VERSION
+
+
+def test_filter_by_min_scores_degrades_safely_when_reranker_fell_back_to_rrf():
+    rrf_results = [_result(semantic=0.7, reranker=None), _result(semantic=0.4, reranker=None)]
+    assert _filter_by_min_scores(rrf_results, {"reranker": 0.25}) == rrf_results
+    assert _filter_by_min_scores(rrf_results, {"reranker": 0.25, "semantic": 0.5}) == [rrf_results[0]]
+
+
+def test_filter_by_min_scores_still_enforces_reranker_floor_when_reranker_ran():
+    reranked = [_result(semantic=0.7, reranker=0.6), _result(semantic=0.8, reranker=0.05)]
+    assert _filter_by_min_scores(reranked, {"reranker": 0.25}) == [reranked[0]]

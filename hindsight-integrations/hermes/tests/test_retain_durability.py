@@ -205,11 +205,11 @@ def test_the_status_line_says_when_saves_fail(provider, monkeypatch):
     instance.sync_turn("fourth", "four")
     instance.shutdown()
 
-    assert [line.split(" — ", 1)[1] for line in lines] == [
-        "saving to memory…",
-        "couldn't save to memory yet, will retry (1 waiting)",
-        "1 save(s) to memory keep failing; kept on disk for the next session (see the Hermes log)",
-        "saving to memory…",
+    assert [line.split(" ", 1)[1] for line in lines] == [
+        "Saving to Nadia long-term memory…",
+        "Couldn't save to Nadia long-term memory yet, will retry (1 waiting)",
+        "1 save(s) to Nadia long-term memory keep failing; kept on disk for the next session (see the log)",
+        "Saving to Nadia long-term memory…",
     ]
 
 
@@ -222,7 +222,7 @@ def test_the_status_line_says_when_the_server_refuses_a_save(provider):
     instance.sync_turn("second", "two")
     instance.shutdown()
 
-    assert lines[-1].split(" — ", 1)[1] == "1 earlier save(s) to memory failed and were dropped (see the Hermes log)"
+    assert lines[-1].split(" ", 1)[1] == "1 earlier save(s) to Nadia long-term memory failed and were dropped (see the log)"
 
 
 def test_a_required_pre_compress_checkpoint_is_stored_synchronously_before_compaction(provider):
@@ -623,3 +623,38 @@ def test_a_spool_file_from_before_this_version_is_still_sent(provider, hermes_en
     second, _ = provider({}, client=up)
     second.shutdown()
     assert _contents(up.retains) == [["User: left over", "Assistant: reply"]]
+
+
+def test_an_operation_the_server_no_longer_holds_is_settled(provider):
+    """The status endpoint answers 200 with "not_found" for an operation it no longer holds; it never
+    ends, so it is not checked again before every later write."""
+    client = FlakyClient(op_status="not_found")
+    instance, _ = provider({"prefetch_waits_for_retain": False}, client=client)
+    instance.sync_turn("first", "one")
+    instance._retain_queue.join()
+    instance.sync_turn("second", "two")
+    instance.shutdown()
+
+    assert client.retried == []
+    assert len(instance._unsettled_retain_ops) <= 1
+
+
+def test_with_audiences_saves_unsent_at_exit_are_not_kept_on_disk(provider, hermes_env):
+    """Spooled, a conversation would be sent after its contact was forgotten, from whichever home the
+    process exited in: with inside_platforms set it is dropped at exit, as before 2.0.0."""
+    _spool_one(provider, hermes_env)
+    instance, _ = provider(
+        {"inside_platforms": "buzz", "prefetch_waits_for_retain": False},
+        client=FlakyClient(failures=10_000),
+        platform="buzz",
+        user_id="ab12",
+    )
+    instance.sync_turn("left over in a private channel", "reply")
+    instance._retain_queue.join()
+    instance.shutdown()
+    up = FlakyClient()
+    second, _ = provider({"inside_platforms": "buzz"}, client=up, platform="buzz", user_id="ab12")
+    second.shutdown()
+
+    assert len(list((hermes_env / "hindsight" / "unsent-retains").glob("*.json"))) == 1
+    assert up.retains == []
