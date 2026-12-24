@@ -394,6 +394,38 @@ def _split_steer_segments(block: str) -> list[str]:
     return segments
 
 
+def _gateway_session_isolation() -> tuple[bool, bool]:
+    group_per_user, thread_per_user = True, False
+    with contextlib.suppress(Exception):
+        import hermes_cli.config as hermes_config
+
+        reader = getattr(hermes_config, "load_config_readonly", None) or getattr(hermes_config, "load_config", None)
+        cfg = reader() if callable(reader) else None
+        if isinstance(cfg, dict):
+            gw = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
+            if "group_sessions_per_user" in cfg:
+                group_per_user = bool(cfg["group_sessions_per_user"])
+            elif "group_sessions_per_user" in gw:
+                group_per_user = bool(gw["group_sessions_per_user"])
+            if "thread_sessions_per_user" in cfg:
+                thread_per_user = bool(cfg["thread_sessions_per_user"])
+            elif "thread_sessions_per_user" in gw:
+                thread_per_user = bool(gw["thread_sessions_per_user"])
+    return group_per_user, thread_per_user
+
+
+def _is_shared_gateway_origin(origin: dict[str, Any]) -> bool:
+    chat_type = origin.get("chat_type")
+    if chat_type in ("dm", "webhook"):
+        return False
+    if origin.get("shared_session"):
+        return True
+    group_per_user, thread_per_user = _gateway_session_isolation()
+    if origin.get("thread_id"):
+        return not thread_per_user
+    return not group_per_user
+
+
 def _clean_steer_segment(
     row: dict[str, Any], segment: str, *, chat_id: str | None = None
 ) -> dict[str, Any] | None:
@@ -414,7 +446,7 @@ def _clean_steer_segment(
             origin_chat = origin.get("chat_id")
             if chat_id and origin_chat is not None and str(origin_chat) != str(chat_id):
                 return None
-            is_shared_origin = origin.get("chat_type") not in ("dm", "webhook")
+            is_shared_origin = _is_shared_gateway_origin(origin)
         tail_idx = body.find(_GATEWAY_ORIGIN_TAIL)
         if tail_idx != -1:
             body = body[tail_idx + len(_GATEWAY_ORIGIN_TAIL) :].strip()

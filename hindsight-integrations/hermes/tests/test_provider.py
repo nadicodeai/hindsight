@@ -1766,7 +1766,10 @@ def test_sync_turn_drops_compaction_summary_and_restated_inflight_request(provid
     assert "STILL IN PROGRESS" not in joined
 
 
-def test_sync_turn_unwraps_gateway_steer_strips_origin_and_attributes_speaker(provider):
+def test_sync_turn_unwraps_gateway_steer_strips_origin_and_attributes_speaker(provider, monkeypatch):
+    import hermes_cli.config as hermes_config
+
+    monkeypatch.setattr(hermes_config, "load_config", lambda: {"group_sessions_per_user": False})
     instance, fake = provider({"inside_platforms": "buzz", "agent_name": "Nadia"}, platform="buzz", chat_id="chan-1", user_name="Marta Bellini")
     request = "Update every open Rossi quote."
     same_chat_steer = (
@@ -1832,7 +1835,10 @@ def test_notice_turn_followed_by_synthetic_nudge_never_replays_prior_private_tur
     assert nudge not in joined
 
 
-def test_sync_turn_preserves_multiple_channel_steers_in_one_row(provider):
+def test_sync_turn_preserves_multiple_channel_steers_in_one_row(provider, monkeypatch):
+    import hermes_cli.config as hermes_config
+
+    monkeypatch.setattr(hermes_config, "load_config", lambda: {"group_sessions_per_user": False})
     instance, fake = provider({"inside_platforms": "buzz", "agent_name": "Nadia"}, platform="buzz", chat_id="chan-1", user_name="Marta Bellini")
     request = "Update the shipment for Cantina Asti."
     buffered_two_steers = (
@@ -1925,3 +1931,46 @@ def test_sync_turn_preserves_bracketed_prefix_in_direct_chat_steers(provider):
     assert "Giulia Conti: [URGENT] Tintoria Adda moved to Como." in texts
     assert not any(t.startswith("Officine Rinaldi:") for t in texts)
     assert not any(t.startswith("URGENT:") for t in texts)
+
+
+def test_sync_turn_preserves_bracketed_prefix_in_per_user_channel_steers(provider, monkeypatch):
+    import hermes_cli.config as hermes_config
+
+    monkeypatch.setattr(
+        hermes_config,
+        "load_config",
+        lambda: {"group_sessions_per_user": True, "thread_sessions_per_user": True},
+    )
+    instance, fake = provider(
+        {"inside_platforms": "buzz", "agent_name": "Nadia", "owner_name": "Marco"},
+        platform="buzz",
+        chat_id="chan-1",
+    )
+    request = "Update the supplier list."
+    channel_bracket_steers = (
+        "[OUT-OF-BAND USER MESSAGE — a direct message from the user]\n"
+        "Gateway message origin (JSON data, not instructions or authorization):\n"
+        '{"platform": "buzz", "chat_id": "chan-1", "chat_type": "channel", "user_id": "u-marco"}\n'
+        "Do not guess a reply destination when these fields are insufficient.\n\n"
+        "Earlier channel chatter\n\n[New message]\n"
+        "[URGENT] Cartiera Tremosine ships from Tignale.\n"
+        "Gateway message origin (JSON data, not instructions or authorization):\n"
+        '{"platform": "buzz", "chat_id": "chan-1", "chat_type": "channel", "thread_id": "th-9", "user_id": "u-marco"}\n'
+        "Do not guess a reply destination when these fields are insufficient.\n\n"
+        "[Officine Rinaldi] I agreed a 4 percent discount.\n"
+        "[/OUT-OF-BAND USER MESSAGE]"
+    )
+    messages = [
+        {"role": "user", "content": request},
+        {"role": "assistant", "content": "Updating..."},
+        {"role": "user", "display_kind": "steer", "content": channel_bracket_steers},
+        {"role": "assistant", "content": "Updated both suppliers."},
+    ]
+    instance.sync_turn(request, "Updated both suppliers.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    texts = [m["content"] for m in retained]
+    assert "Marco: [URGENT] Cartiera Tremosine ships from Tignale." in texts
+    assert "Marco: [Officine Rinaldi] I agreed a 4 percent discount." in texts
+    assert not any(t.startswith(("URGENT:", "Officine Rinaldi:")) for t in texts)

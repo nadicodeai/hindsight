@@ -102,7 +102,7 @@ def _install_hermes_stubs(hermes_home: Path) -> None:
     module("agent.secret_scope", get_secret=_get_secret, UnscopedSecretError=UnscopedSecretError)
     module("agent.async_utils", safe_schedule_threadsafe=_safe_schedule_threadsafe)
     module("hermes_cli")
-    module("hermes_cli.config", cfg_get=_cfg_get, save_config=lambda *a, **k: None)
+    module("hermes_cli.config", cfg_get=_cfg_get, load_config=lambda: {}, save_config=lambda *a, **k: None)
     module("hermes_cli.secret_prompt", masked_secret_prompt=lambda label="": "")
     # Hermes' credential-safe opener; here plain urlopen, looked up per call so tests can patch it.
     module(
