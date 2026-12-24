@@ -1414,3 +1414,22 @@ def test_parked_retains_never_spool_to_disk_when_inside_platforms_is_set(provide
     assert instance._retains_parked == 0
     assert instance._retains_dropped > 0
     assert "kept on disk" not in status
+
+
+def test_audience_failure_and_shutdown_logs_never_claim_spooled_or_zero_lost(provider, caplog):
+    import logging
+
+    class _FailingClient(FakeClient):
+        async def aretain_batch(self, **kwargs):
+            raise RuntimeError("503 Service Unavailable")
+
+    instance, _ = provider(AUDIENCES, platform="buzz", user_id="u1", chat_id="dm-1", chat_type="dm", client=_FailingClient())
+    with caplog.at_level(logging.WARNING):
+        for i in range(6):
+            instance.sync_turn(f"Turn {i}", "Noted.")
+            instance._retain_queue.join()
+        instance._unsettled_retain_ops[("company", "op-1")] = 0
+        instance.shutdown()
+
+    assert "kept and sent again" not in caplog.text
+    assert "0 save(s) not sent before stopping are lost" not in caplog.text

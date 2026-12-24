@@ -253,21 +253,117 @@ _SKILL_SCAFFOLD_PREFIXES = (
     '[IMPORTANT: The user has invoked the "',
     '[IMPORTANT: The "',
 )
+_STEER_LEAD = "[OUT-OF-BAND USER MESSAGE"
+_STEER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+_GATEWAY_ORIGIN_HEADER = "Gateway message origin (JSON data, not instructions or authorization):\n"
+_GATEWAY_ORIGIN_TAIL = "\nDo not guess a reply destination when these fields are insufficient.\n\n"
+_STEER_NEW_MESSAGE_SEP = "\n\n[New message]\n"
+_STEER_SPEAKER_RE = re.compile(r"^\[([^\]\n]{1,80})\]\s+(.+)$", re.DOTALL)
+_COMPACTION_MARKERS = (
+    "[CONTEXT COMPACTION",
+    "END OF CONTEXT SUMMARY",
+)
+_INFLIGHT_REPLAY_HEADER = "[STILL IN PROGRESS"
+
+
+def _hermes_turns_module() -> Any:
+    try:
+        from session_rules import turns as hermes_turns
+
+        return hermes_turns
+    except Exception:
+        return None
 
 
 def _is_notice_row(message: Any) -> bool:
-    if not isinstance(message, dict) or message.get("role") != "user":
+    if not isinstance(message, dict):
         return False
-    if message.get("display_kind") in _NOTICE_DISPLAY_KINDS:
+    role = message.get("role")
+    if role == "user":
+        if message.get("display_kind") in _NOTICE_DISPLAY_KINDS:
+            return True
+        dm = message.get("display_metadata")
+        if isinstance(dm, dict):
+            if dm.get("display_kind") in _NOTICE_DISPLAY_KINDS:
+                return True
+            frame = dm.get("frame")
+            if frame == "model_only" or (isinstance(frame, dict) and frame.get("kind") == "model_only"):
+                return True
+    hermes_turns = _hermes_turns_module()
+    if hermes_turns is not None:
+        if (
+            hermes_turns._is_context_summary_message(message)
+            or hermes_turns.restates_inflight_request(message)
+            or hermes_turns.carrier_restates_inflight_request(message)
+            or (role == "user" and hermes_turns._is_synthetic_compression_user_turn(message))
+        ):
+            return True
+    if message.get("_compressed_summary") or message.get("_inflight_task_restatement"):
         return True
-    dm = message.get("display_metadata")
-    if isinstance(dm, dict):
-        if dm.get("display_kind") in _NOTICE_DISPLAY_KINDS:
-            return True
-        frame = dm.get("frame")
-        if frame == "model_only" or (isinstance(frame, dict) and frame.get("kind") == "model_only"):
-            return True
+    text = _content_text(message.get("content")).lstrip()
+    if any(marker in text for marker in _COMPACTION_MARKERS):
+        return True
+    if role == "user" and text.startswith(_INFLIGHT_REPLAY_HEADER):
+        return True
     return False
+
+
+def _unwrap_steer_text(text: str) -> str | None:
+    hermes_turns = _hermes_turns_module()
+    if hermes_turns is not None:
+        extracted = hermes_turns.steer_marker_text(text)
+        if extracted is not None:
+            return extracted
+    start = text.find(_STEER_LEAD)
+    if start == -1:
+        return None
+    nl = text.find("\n", start)
+    body_start = nl + 1 if nl != -1 else start + len(_STEER_LEAD)
+    end = text.find(_STEER_CLOSE, body_start)
+    if end == -1:
+        return None
+    return text[body_start:end].strip()
+
+
+def _clean_steer_row(row: dict[str, Any], *, chat_id: str | None = None) -> dict[str, Any] | None:
+    if row.get("role") != "user":
+        return row
+    raw = _content_text(row.get("content"))
+    is_steer = row.get("display_kind") == "steer" or _STEER_LEAD in raw
+    if not is_steer:
+        return row
+    body = _unwrap_steer_text(raw)
+    if body is None:
+        body = raw.strip()
+    if body.startswith(_GATEWAY_ORIGIN_HEADER):
+        after_header = body[len(_GATEWAY_ORIGIN_HEADER) :]
+        origin_line, _, rest = after_header.partition("\n")
+        try:
+            origin = json.loads(origin_line)
+        except ValueError:
+            origin = {}
+        if isinstance(origin, dict):
+            if origin.get("from_bot"):
+                return None
+            origin_chat = origin.get("chat_id")
+            if chat_id and origin_chat is not None and str(origin_chat) != str(chat_id):
+                return None
+        tail_idx = body.find(_GATEWAY_ORIGIN_TAIL)
+        if tail_idx != -1:
+            body = body[tail_idx + len(_GATEWAY_ORIGIN_TAIL) :].strip()
+        else:
+            body = rest.strip()
+    if _STEER_NEW_MESSAGE_SEP in body:
+        body = body.rsplit(_STEER_NEW_MESSAGE_SEP, 1)[1].strip()
+    if not body:
+        return None
+    cleaned = dict(row)
+    if match := _STEER_SPEAKER_RE.match(body):
+        cleaned["_steer_speaker"] = match.group(1).strip()
+        cleaned["content"] = match.group(2).strip()
+    else:
+        cleaned["content"] = body
+    return cleaned if cleaned["content"] else None
 
 
 def _turn_slice(transcript: list[dict[str, Any]], user_content: str) -> list[dict[str, Any]]:
@@ -334,12 +430,20 @@ def _clean_tool_call(call: Any) -> Any:
 _TOOL_OUTPUT_LEFT_OUT = "(tool output not sent: retain_tool_outputs is off)"
 
 
-def _clean_messages(messages: List[Any], bot_label: str | None = None, *, tool_outputs: bool = False) -> List[Any]:
+def _clean_messages(
+    messages: List[Any],
+    bot_label: str | None = None,
+    *,
+    tool_outputs: bool = False,
+    chat_id: str | None = None,
+) -> List[Any]:
     """The conversation as anything this plugin sends of it: the per-turn retain, the live session
     and the pre-compress checkpoint all go through here, so a turn is cleaned the same way on every
     path. Copies; Hermes' own dicts never change.
 
     - a user row Hermes injected itself (a notice, see ``_NOTICE_DISPLAY_KINDS``) is dropped;
+    - compaction summaries and restated in-flight request carriers are dropped;
+    - mid-turn steer wrappers strip gateway routing metadata and channel backfill;
     - the recalled-memory block and attached-reference bodies go from every string (#7265, #7249);
     - a tool call keeps only the web addresses of its arguments (#7249);
     - a tool result's output (command output, file contents) is replaced by a note, unless
@@ -357,6 +461,9 @@ def _clean_messages(messages: List[Any], bot_label: str | None = None, *, tool_o
         if _is_notice_row(message):
             continue
         row = _strip_injected_from(message)
+        row = _clean_steer_row(row, chat_id=chat_id)
+        if row is None:
+            continue
         if row.get("tool_calls"):
             row["tool_calls"] = [_clean_tool_call(c) for c in row["tool_calls"]]
         if row.get("role") == "tool" and not tool_outputs:
@@ -375,13 +482,36 @@ class _CleanTurn:
     skipped: str | None  # why nothing of the turn is saved; None when it is
 
 
-def _clean_turn(turn: List[Dict[str, Any]], bot_label: str | None, *, tool_outputs: bool = False) -> _CleanTurn:
+def _clean_turn(
+    turn: List[Dict[str, Any]],
+    bot_label: str | None,
+    *,
+    tool_outputs: bool = False,
+    chat_id: str | None = None,
+    fallback_user_content: str = "",
+) -> _CleanTurn:
     """*turn* (this turn's rows, from its user message on) cleaned by ``_clean_messages``. Nothing
     is saved of a turn whose user text was only context Hermes injected, or of a notice nobody
     answered; a notice's reply is saved without the notice (#7594)."""
-    messages = _clean_messages(turn, bot_label, tool_outputs=tool_outputs)
+    messages = _clean_messages(turn, bot_label, tool_outputs=tool_outputs, chat_id=chat_id)
     users = [m for m in messages if m.get("role") == "user"]
     if any(m.get("role") == "user" for m in turn) and not users:
+        first_user = next((m for m in turn if m.get("role") == "user"), None)
+        is_explicit_notice = isinstance(first_user, dict) and first_user.get("display_kind") in {
+            "internal_notification",
+            "process_complete",
+            "async_delegation_complete",
+        }
+        if not is_explicit_notice and fallback_user_content.strip():
+            recovered = _clean_messages(
+                [{"role": "user", "content": fallback_user_content}],
+                bot_label,
+                tool_outputs=tool_outputs,
+                chat_id=chat_id,
+            )
+            if recovered and _content_text(recovered[0].get("content")).strip():
+                messages = [*recovered, *messages]
+                return _CleanTurn(messages, None)
         said = any(m.get("role") == "assistant" and _content_text(m.get("content")).strip() for m in messages)
         return _CleanTurn(messages, None if said else "a notice with no reply")
     if not any(_content_text(m.get("content")).strip() for m in users):
@@ -2101,13 +2231,18 @@ class HindsightMemoryProvider(MemoryProvider):
                 streak.logged_at = now
             count = streak.count
         if escalate:
+            tail = (
+                "They are retried during this session and dropped if the server stays unreachable."
+                if getattr(self, "_audience", False)
+                else "They are kept and sent again once the server or the config is fixed."
+            )
             logger.error(
-                "Hindsight memory saves are failing: %d in a row to %s with %s: %s. They are kept and sent "
-                "again once the server or the config is fixed.",
+                "Hindsight memory saves are failing: %d in a row to %s with %s: %s. %s",
                 count,
                 self._endpoint(),
                 type(exc).__name__,
                 _api_error_detail(exc),
+                tail,
             )
         self._route_misses = self._route_misses + 1 if status == 404 else 0
         checked_at = self._endpoint_checked_at
@@ -3759,12 +3894,15 @@ class HindsightMemoryProvider(MemoryProvider):
             turn_messages(_turn_slice(transcript, user_content), self._turn_label(), self._sent_calls, start=0),
             bot_label,
             tool_outputs=self._retain_tool_outputs,
+            chat_id=self._chat_id or None,
+            fallback_user_content=user_content,
         )
         self._sent_calls = set()
         if turn.skipped:
             logger.debug("sync_turn: nothing of the turn sent to the session (%s)", turn.skipped)
         # A skipped turn still ends: the session closes it with nothing more saved.
-        batch = [] if turn.skipped else _stamped(turn.messages)
+        clean_batch = [{k: v for k, v in m.items() if k != "_steer_speaker"} for m in turn.messages]
+        batch = [] if turn.skipped else _stamped(clean_batch)
         try:
             try:
                 link.append(batch, turn_end=True)
@@ -3873,7 +4011,8 @@ class HindsightMemoryProvider(MemoryProvider):
             if bot_label is None:
                 if self._retain_strip_patterns:
                     text = _strip_query_lines(text, self._retain_strip_patterns)
-                messages.append({"role": "user", "content": f"{user_prefix}: {text}", "timestamp": now})
+                row_speaker = row.get("_steer_speaker") or user_prefix
+                messages.append({"role": "user", "content": f"{row_speaker}: {text}", "timestamp": now})
             else:
                 prefix = f"{bot_label}: "
                 if isinstance(row.get("content"), str) and text.startswith(prefix):
@@ -4151,7 +4290,12 @@ class HindsightMemoryProvider(MemoryProvider):
         if not self._shutting_down.is_set() and self._sync_session_turn(transcript, bot_label, user_content):
             self._retain_turn_to_extra_banks(transcript, bot_label, user_content)
             return
-        turn = _clean_turn(turn_messages(_turn_slice(transcript, user_content), 0, start=0), bot_label)
+        turn = _clean_turn(
+            turn_messages(_turn_slice(transcript, user_content), 0, start=0),
+            bot_label,
+            chat_id=self._chat_id or None,
+            fallback_user_content=user_content,
+        )
         why = (
             "auto_retain disabled"
             if not self._auto_retain
@@ -4249,7 +4393,12 @@ class HindsightMemoryProvider(MemoryProvider):
         extra = [bank for bank in self._write_bank_ids if bank != self._bank_id]
         if not extra or not self._auto_retain:
             return
-        turn = _clean_turn(turn_messages(_turn_slice(transcript, user_content), 0, start=0), bot_label)
+        turn = _clean_turn(
+            turn_messages(_turn_slice(transcript, user_content), 0, start=0),
+            bot_label,
+            chat_id=self._chat_id or None,
+            fallback_user_content=user_content,
+        )
         if turn.skipped:
             return
         audience = self._turn_audience.get(self._shared_with)
@@ -4865,7 +5014,8 @@ class HindsightMemoryProvider(MemoryProvider):
         if getattr(self, "_audience", False):
             # A spooled conversation would outlive the rules that place it: written into whichever home the
             # process exits in, and sent after its contact was forgotten. So it goes, as before 2.0.0.
-            logger.warning("Nadia long-term memory: %d save(s) not sent before stopping are lost", len(unsent))
+            if unsent:
+                logger.warning("Nadia long-term memory: %d save(s) not sent before stopping are lost", len(unsent))
             return
         path = self._write_spool_file(unsent, ops)
         if path is None or not unsent:

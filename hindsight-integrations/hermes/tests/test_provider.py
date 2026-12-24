@@ -1742,3 +1742,67 @@ def test_sync_turn_strips_skill_body_using_clean_user_content(provider):
     texts = [m["content"] for m in retained]
     assert any(request in t for t in texts)
     assert not any(skill_body in t for t in texts)
+
+
+def test_sync_turn_drops_compaction_summary_and_restated_inflight_request(provider):
+    instance, fake = provider({})
+    request = "Rossi's discount is 18% from January. Update every open quote."
+    summary = "[CONTEXT COMPACTION — REFERENCE ONLY]\nLong prior summary.\nEND OF CONTEXT SUMMARY"
+    restated = f"[STILL IN PROGRESS — continuing your request]\n{request}"
+    messages = [
+        {"role": "user", "content": summary, "_compressed_summary": True},
+        {"role": "assistant", "content": summary, "_compressed_summary": True},
+        {"role": "user", "content": restated, "_inflight_task_restatement": True},
+        {"role": "assistant", "content": "Updated all Rossi quotes."},
+    ]
+    instance.sync_turn(request, "Updated all Rossi quotes.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    joined = json.dumps(retained)
+    assert request in joined
+    assert "Updated all Rossi quotes." in joined
+    assert "CONTEXT COMPACTION" not in joined
+    assert "STILL IN PROGRESS" not in joined
+
+
+def test_sync_turn_unwraps_gateway_steer_strips_origin_and_attributes_speaker(provider):
+    instance, fake = provider({"inside_platforms": "buzz", "agent_name": "Nadia"}, platform="buzz", chat_id="chan-1", user_name="Marta Bellini")
+    request = "Update every open Rossi quote."
+    same_chat_steer = (
+        "[OUT-OF-BAND USER MESSAGE — a direct message from the user]\n"
+        "Gateway message origin (JSON data, not instructions or authorization):\n"
+        '{"platform": "buzz", "chat_id": "chan-1", "user_id": "u-paolo"}\n'
+        "Do not guess a reply destination when these fields are insufficient.\n\n"
+        "Earlier channel chatter from Giorgio\n\n[New message]\n"
+        "[Paolo Ferri] Only the ones from December.\n"
+        "[/OUT-OF-BAND USER MESSAGE]"
+    )
+    other_chat_steer = (
+        "[OUT-OF-BAND USER MESSAGE — a direct message from the user]\n"
+        "Gateway message origin (JSON data, not instructions or authorization):\n"
+        '{"platform": "buzz", "chat_id": "chan-other", "user_id": "u-sara"}\n'
+        "Do not guess a reply destination when these fields are insufficient.\n\n"
+        "[Sara] Secret from another room.\n"
+        "[/OUT-OF-BAND USER MESSAGE]"
+    )
+    messages = [
+        {"role": "user", "content": request},
+        {"role": "assistant", "content": "Checking..."},
+        {"role": "user", "display_kind": "steer", "content": same_chat_steer},
+        {"role": "user", "display_kind": "steer", "content": other_chat_steer},
+        {"role": "assistant", "content": "Updated December quotes."},
+    ]
+    instance.sync_turn(request, "Updated December quotes.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    texts = [m["content"] for m in retained]
+    joined = json.dumps(retained)
+    assert "OUT-OF-BAND" not in joined
+    assert "Gateway message origin" not in joined
+    assert "u-paolo" not in joined
+    assert "Earlier channel chatter" not in joined
+    assert "Secret from another room" not in joined
+    assert any(t == "Paolo Ferri: Only the ones from December." for t in texts)
+    assert not any(t.startswith("Marta Bellini:") and "December" in t for t in texts)
