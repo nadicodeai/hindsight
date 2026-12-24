@@ -246,9 +246,8 @@ _ANOTHER_AGENT = "Another agent"
 # delegation result (agent/turn_empty_response._MACHINERY_DISPLAY_KINDS; the plugin can't import
 # gateway/). Saved, the user seemed to have written runtime output (#7594). "hidden" is not one:
 # a human's widget input is hidden too.
-_NOTICE_DISPLAY_KINDS = frozenset(
-    {"internal_notification", "process_complete", "async_delegation_complete", "synthetic_nudge"}
-)
+_EXPLICIT_NOTICE_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
+_NOTICE_DISPLAY_KINDS = _EXPLICIT_NOTICE_KINDS | frozenset({"synthetic_nudge"})
 _SKILL_SCAFFOLD_PREFIXES = (
     '[IMPORTANT: The user has invoked the "',
     '[IMPORTANT: The "',
@@ -264,6 +263,30 @@ _COMPACTION_MARKERS = (
     "END OF CONTEXT SUMMARY",
 )
 _INFLIGHT_REPLAY_HEADER = "[STILL IN PROGRESS"
+
+
+def _is_explicit_notice(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    if message.get("display_kind") in _EXPLICIT_NOTICE_KINDS:
+        return True
+    dm = message.get("display_metadata")
+    return isinstance(dm, dict) and dm.get("display_kind") in _EXPLICIT_NOTICE_KINDS
+
+
+def _is_synthetic_nudge(message: Any) -> bool:
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    if message.get("display_kind") == "synthetic_nudge":
+        return True
+    dm = message.get("display_metadata")
+    if isinstance(dm, dict):
+        if dm.get("display_kind") == "synthetic_nudge":
+            return True
+        frame = dm.get("frame")
+        if frame == "model_only" or (isinstance(frame, dict) and frame.get("kind") == "model_only"):
+            return True
+    return False
 
 
 def _hermes_turns_module() -> Any:
@@ -374,33 +397,38 @@ def _turn_slice(transcript: list[dict[str, Any]], user_content: str) -> list[dic
     if not user_indices:
         return list(transcript)
 
+    non_nudge = [i for i in user_indices if not _is_synthetic_nudge(transcript[i])]
+    tail_idx = non_nudge[-1] if non_nudge else user_indices[-1]
+    if _is_explicit_notice(transcript[tail_idx]):
+        return [dict(m) if isinstance(m, dict) else m for m in transcript[tail_idx:]]
+
     start: int | None = None
     strip_skill = False
 
-    last_user_idx = user_indices[-1]
-    last_user = transcript[last_user_idx]
-    if _is_notice_row(last_user) and last_user.get("display_kind") != "synthetic_nudge":
-        last_text = _content_text(_strip_injected_from(last_user).get("content")).strip()
-        if not clean_u or last_text == clean_u:
-            start = last_user_idx
-
-    if start is None and clean_u:
+    if clean_u:
         for i in reversed(user_indices):
+            if i > tail_idx:
+                continue
             msg = transcript[i]
+            if _is_explicit_notice(msg):
+                break
             if _is_notice_row(msg):
                 continue
             cleaned_text = _content_text(_strip_injected_from(msg).get("content")).strip()
             if cleaned_text == clean_u:
                 start = i
                 break
-            if cleaned_text.startswith(_SKILL_SCAFFOLD_PREFIXES) and clean_u in cleaned_text:
+            if cleaned_text.startswith(_SKILL_SCAFFOLD_PREFIXES) and (
+                cleaned_text.endswith(clean_u)
+                or f"alongside the skill invocation: {clean_u}" in cleaned_text
+                or f"\n{clean_u}\n" in cleaned_text
+            ):
                 start = i
                 strip_skill = True
                 break
 
     if start is None:
-        non_notice = [i for i in user_indices if not _is_notice_row(transcript[i])]
-        start = non_notice[-1] if non_notice else last_user_idx
+        start = tail_idx
 
     sliced = [dict(m) if isinstance(m, dict) else m for m in transcript[start:]]
     if strip_skill and sliced and isinstance(sliced[0], dict):

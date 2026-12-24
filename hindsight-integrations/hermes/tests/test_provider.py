@@ -1806,3 +1806,27 @@ def test_sync_turn_unwraps_gateway_steer_strips_origin_and_attributes_speaker(pr
     assert "Secret from another room" not in joined
     assert any(t == "Paolo Ferri: Only the ones from December." for t in texts)
     assert not any(t.startswith("Marta Bellini:") and "December" in t for t in texts)
+
+
+def test_notice_turn_followed_by_synthetic_nudge_never_replays_prior_private_turn(provider):
+    instance, fake = provider({})
+    private_msg = "In confidence: my surgery is Monday."
+    notice = "[Background process finished]"
+    nudge = "You've reached the maximum number of tool-calling iterations allowed."
+    messages = [
+        {"role": "user", "content": private_msg},
+        {"role": "assistant", "content": "Understood, kept private."},
+        {"role": "user", "display_kind": "process_complete", "content": notice},
+        {"role": "assistant", "content": "Checking build..."},
+        {"role": "user", "display_kind": "synthetic_nudge", "content": nudge},
+        {"role": "assistant", "content": "Build done."},
+    ]
+    instance.sync_turn(notice, "Build done.", messages=messages)
+    instance.shutdown()
+
+    retained = json.loads(_retain_item(fake, 0)["content"])
+    joined = json.dumps(retained)
+    assert "Build done." in joined
+    assert "surgery" not in joined
+    assert notice not in joined
+    assert nudge not in joined
