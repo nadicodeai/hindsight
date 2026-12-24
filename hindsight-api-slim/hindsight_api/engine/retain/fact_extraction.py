@@ -1226,7 +1226,7 @@ Wrong:   entities as an array of objects with a "text" key ← never use this fo
 Use an empty array [] only when the fact truly names nothing.
 
 Include: people names, organizations, places, key objects, abstract concepts (career, friendship, etc.)
-Always include "user" when fact is about the user."""
+When a speaker or person is named in the Context, use their name rather than generic labels like "user" or "utente"; include "user" only when the speaker has no name."""
 
 _VERBATIM_ENTITIES_RULE = "\n- Extract all entities (people, places, organizations, objects, concepts)."
 

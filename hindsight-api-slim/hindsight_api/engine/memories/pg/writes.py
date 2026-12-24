@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from ....config import get_config
@@ -240,7 +240,7 @@ async def observations_for_sources(
         # PG: use native array overlap operator
         rows = await conn.fetch(
             f"""
-            SELECT id, source_memory_ids
+            SELECT id, source_memory_ids, tags
             FROM {fq_table("memory_units")}
             WHERE bank_id = $1
               AND fact_type = 'observation'
@@ -253,7 +253,7 @@ async def observations_for_sources(
         # Oracle / default: use observation_sources junction table
         rows = await conn.fetch(
             f"""
-            SELECT mu.id, mu.source_memory_ids
+            SELECT mu.id, mu.source_memory_ids, mu.tags
             FROM {fq_table("memory_units")} mu
             WHERE mu.bank_id = $1
               AND mu.fact_type = 'observation'
@@ -273,6 +273,7 @@ async def observations_for_sources(
             text="",
             fact_type="observation",
             source_memory_ids=[str(src_id) for src_id in (row["source_memory_ids"] or [])],
+            tags=list(row["tags"] or []),
         )
         for row in rows
     ]
@@ -286,6 +287,7 @@ async def delete_stale_observations(
     bank_id: str,
     fact_ids: Sequence[str | uuid.UUID],
     also_lock: Sequence[uuid.UUID] = (),
+    keep_scopes_by_fact: Mapping[str, set[frozenset[str]]] | None = None,
 ) -> int:
     """Delete observations whose source memories are about to be removed.
 
@@ -327,12 +329,30 @@ async def delete_stale_observations(
             if fact_uuids
             else []
         )
+        if keep_scopes_by_fact is not None and affected_obs:
+            affected_obs = [
+                obs
+                for obs in affected_obs
+                if any(
+                    src_id in keep_scopes_by_fact and frozenset(obs.tags or ()) not in keep_scopes_by_fact[src_id]
+                    for src_id in obs.source_memory_ids
+                )
+            ]
         obs_ids = [uuid.UUID(obs.unit_id) for obs in affected_obs]
-        remaining_source_ids = list(
-            dict.fromkeys(
-                uuid.UUID(src) for obs in affected_obs for src in obs.source_memory_ids if src not in deleted_set
-            )
-        )
+        invalidated_scopes_by_survivor: dict[str, set[frozenset[str]]] = {}
+        remaining_source_ids: list[uuid.UUID] = []
+        for obs in affected_obs:
+            obs_scope = frozenset(obs.tags or ())
+            for src_str in obs.source_memory_ids:
+                if keep_scopes_by_fact is None:
+                    survives = src_str not in deleted_set
+                else:
+                    survives = src_str not in keep_scopes_by_fact or obs_scope in keep_scopes_by_fact[src_str]
+                if not survives:
+                    continue
+                if src_str not in invalidated_scopes_by_survivor:
+                    remaining_source_ids.append(uuid.UUID(src_str))
+                invalidated_scopes_by_survivor.setdefault(src_str, set()).add(obs_scope)
 
         # Lock every row this sweep touches — the outgoing facts, the observations and their
         # surviving co-sources, which belong to OTHER documents, plus the caller's `also_lock`
@@ -382,17 +402,57 @@ async def delete_stale_observations(
     )
 
     if remaining_source_ids:
+        from ...consolidation.consolidator import _resolve_write_scopes
+        from ...metadata_utils import parse_consolidated_scopes, with_consolidated_scopes
+
         # Requeue: consolidation bookkeeping, so `updated_at` is deliberately not
         # stamped (see META_UPDATED_AT in ..base) — nothing about these facts changed.
-        await conn.execute(
-            f"""
-            UPDATE {fq_table("memory_units")}
-            SET consolidated_at = NULL
-            WHERE id = ANY($1::uuid[])
-              AND fact_type IN ('experience', 'world')
-            """,
-            remaining_source_ids,
-        )
+        # Record the survivor's untouched already-consolidated scopes in
+        # `metadata._consolidated_scopes` so consolidation always re-runs the invalidated
+        # scope(s) (even if another observation for this survivor still exists in that
+        # scope) without redundantly re-consolidating untouched scopes.
+        survivor_rows = []
+        for start in range(0, len(remaining_source_ids), 1000):
+            survivor_rows.extend(
+                await conn.fetch(
+                    f"""
+                    SELECT id, tags, observation_scopes, consolidated_at, metadata
+                    FROM {fq_table("memory_units")}
+                    WHERE bank_id = $1
+                      AND id = ANY($2::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    bank_id,
+                    remaining_source_ids[start : start + 1000],
+                )
+            )
+        by_metadata: dict[str, list[uuid.UUID]] = {}
+        for row in survivor_rows:
+            uid_str = str(row["id"])
+            invalidated = invalidated_scopes_by_survivor.get(uid_str, set())
+            if row["consolidated_at"] is not None:
+                prev_scopes = set(
+                    _resolve_write_scopes({"tags": row["tags"], "observation_scopes": row["observation_scopes"]})
+                )
+            else:
+                prev_scopes = parse_consolidated_scopes(row["metadata"])
+            updated_meta = with_consolidated_scopes(row["metadata"], prev_scopes - invalidated)
+            by_metadata.setdefault(json.dumps(updated_meta), []).append(row["id"])
+
+        for meta_json, unit_uuids in by_metadata.items():
+            for start in range(0, len(unit_uuids), 1000):
+                await conn.execute(
+                    f"""
+                    UPDATE {fq_table("memory_units")}
+                    SET consolidated_at = NULL, metadata = $1
+                    WHERE bank_id = $2
+                      AND id = ANY($3::uuid[])
+                      AND fact_type IN ('experience', 'world')
+                    """,
+                    meta_json,
+                    bank_id,
+                    unit_uuids[start : start + 1000],
+                )
 
     logger.info(
         f"[OBSERVATIONS] Deleted {len(obs_ids)} observations, reset {len(remaining_source_ids)} "
@@ -586,9 +646,17 @@ async def restore_memory(*, conn, fq_table, bank_id: str, unit_id: str) -> Store
             f"UPDATE {mu} SET search_vector = {sv_expr} WHERE id = $1 AND bank_id = $2", str(unit_id), bank_id
         )
     # Re-consolidate from scratch; links are rebuilt by graph maintenance.
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"UPDATE {mu} SET consolidated_at = NULL, consolidation_failed_at = NULL, "
-        f"consolidation_outage_failures = NULL, consolidation_outage_at = NULL, updated_at = now() "
+        f"consolidation_outage_failures = NULL, consolidation_outage_at = NULL, updated_at = now(){clear_scopes} "
         f"WHERE id = $1 AND bank_id = $2",
         str(unit_id),
         bank_id,
@@ -698,13 +766,21 @@ async def apply_edit(
     if embedding is not None:
         params.append(embedding)
         embedding_clause = f", embedding = ${len(params)}::vector"
+    clear_scopes = ""
+    if getattr(conn, "backend_type", None) != "oracle":
+        from ...metadata_utils import CONSOLIDATED_SCOPES_KEY
+
+        clear_scopes = (
+            f", metadata = CASE WHEN jsonb_typeof(metadata) = 'object' "
+            f"THEN metadata - '{CONSOLIDATED_SCOPES_KEY}' ELSE metadata END"
+        )
     await conn.execute(
         f"""
         UPDATE {mu}
         SET text = $3, context = $4, fact_type = $5, occurred_start = $6, occurred_end = $7,
             event_date = $8, mentioned_at = $9, consolidated_at = NULL, consolidation_failed_at = NULL,
             consolidation_outage_failures = NULL, consolidation_outage_at = NULL,
-            edited_at = now(), updated_at = now(){sv_clause}{embedding_clause}
+            edited_at = now(), updated_at = now(){sv_clause}{embedding_clause}{clear_scopes}
         WHERE id = $1 AND bank_id = $2
         """,
         *params,

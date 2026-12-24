@@ -68,6 +68,7 @@ from ..memories import StoredMemory, get_memories
 
 # Safe only while memory_engine imports consolidation inside functions, never at module level.
 from ..memory_engine import _CONSOLIDATION_RETRY_BACKOFF_MAX_SECONDS
+from ..metadata_utils import parse_consolidated_scopes
 from ..remote_retry import is_transient_remote_error, status_code_of
 from ..response_models import Budget
 from ..retain import embedding_utils
@@ -1840,6 +1841,7 @@ async def _fetch_unconsolidated_rows(
             "tags": list(m.tags or []),
             "mentioned_at": m.mentioned_at,
             "observation_scopes": m.observation_scopes,
+            "metadata": m.metadata,
             # Read-time version: the write re-checks it (see _sources_changed_since_read).
             "updated_at": m.updated_at,
         }
@@ -2914,34 +2916,48 @@ async def _process_memory_batch(
     # applies the source-facts token limits a strategy may override.
     config = _config_for_scope(config, fact_tags)
 
+    # Skip memories that are explicitly recorded as already validly consolidated in this
+    # exact scope (via metadata._consolidated_scopes written by scope-selective retag or
+    # surviving-co-source invalidation). Brand-new unconsolidated facts and invalidated
+    # scopes are never listed there, even if another unrelated observation for the same
+    # fact still exists in this scope.
+    target_scope = frozenset(fact_tags)
+    already_covered_ids: set[str] = {
+        str(m["id"]) for m in memories if target_scope in parse_consolidated_scopes(m.get("metadata"))
+    }
+    active_memories = [m for m in memories if str(m["id"]) not in already_covered_ids]
+
     # 1. Parallel recalls — one per fact
     # When obs_tags_override is set, use it as the observation scope for all facts.
     t0 = time.perf_counter()
     observation_scope_tags = obs_tags_override if obs_tags_override is not None else None
-    # Every recall's query vector in ONE embedder call: each recall embedding its own fact
-    # text cost one round trip per fact, up to batch_size × parallelism at once (#5647).
-    # Same texts, same input type, so the vectors are the ones each recall made itself.
-    query_embeddings = await embedding_utils.generate_embeddings_batch(
-        memory_engine.embeddings, [m["text"] for m in memories], input_type="query"
-    )
-    recall_tasks = [
-        _find_related_observations(
-            memory_engine=memory_engine,
-            bank_id=bank_id,
-            query=m["text"],
-            request_context=request_context,
-            tags=observation_scope_tags if observation_scope_tags is not None else (m.get("tags") or []),
-            config=config,
-            query_embedding=query_embedding,
+    if active_memories:
+        # Every recall's query vector in ONE embedder call: each recall embedding its own fact
+        # text cost one round trip per fact, up to batch_size × parallelism at once (#5647).
+        # Same texts, same input type, so the vectors are the ones each recall made itself.
+        query_embeddings = await embedding_utils.generate_embeddings_batch(
+            memory_engine.embeddings, [m["text"] for m in active_memories], input_type="query"
         )
-        for m, query_embedding in zip(memories, query_embeddings, strict=True)
-    ]
-    # A failed recall must fail the batch rather than degrade to "no related
-    # observations": proceeding with an empty candidate set would hide an
-    # existing twin from the LLM and turn an UPDATE into a duplicate CREATE.
-    # The batch's memories stay unconsolidated and are picked up on retry.
-    per_fact_recalls = await _gather_or_cancel(recall_tasks)
-    if perf:
+        recall_tasks = [
+            _find_related_observations(
+                memory_engine=memory_engine,
+                bank_id=bank_id,
+                query=m["text"],
+                request_context=request_context,
+                tags=observation_scope_tags if observation_scope_tags is not None else (m.get("tags") or []),
+                config=config,
+                query_embedding=query_embedding,
+            )
+            for m, query_embedding in zip(active_memories, query_embeddings, strict=True)
+        ]
+        # A failed recall must fail the batch rather than degrade to "no related
+        # observations": proceeding with an empty candidate set would hide an
+        # existing twin from the LLM and turn an UPDATE into a duplicate CREATE.
+        # The batch's memories stay unconsolidated and are picked up on retry.
+        per_fact_recalls = await _gather_or_cancel(recall_tasks)
+    else:
+        per_fact_recalls = []
+    if perf and active_memories:
         perf.record_timing("recall", time.perf_counter() - t0)
 
     # Keep the first observation for each id, in recall order.
@@ -2959,7 +2975,7 @@ async def _process_memory_batch(
     # the bank-wide max_observations_per_scope for scopes matching its tag pattern.
     max_obs = _effective_scope_limit(config, fact_tags)
     remaining_observation_slots: int | None = None
-    if max_obs >= 0 and fact_tags:
+    if active_memories and max_obs >= 0 and fact_tags:
         # max_obs == 0 means "no new observations": there are no slots regardless
         # of the current count, so skip the count query for that case.
         current_count = 0
@@ -2976,14 +2992,14 @@ async def _process_memory_batch(
     # 2c. Triage: restatements and chatter are settled by a typed judgment, not the LLM.
     # The engine is the one this MemoryEngine was given, the same way config is this batch's.
     triage = TriageResult()
-    if (decision_model := triage_model(config, memory_engine.decision_engine_for)) is not None:
+    if active_memories and (decision_model := triage_model(config, memory_engine.decision_engine_for)) is not None:
         triage = await triage_facts(
-            memories,
+            active_memories,
             [list(r.results) for r in per_fact_recalls],
             decision_model,
             mission=(config.observations_mission or "").strip(),
         )
-    llm_memories = [m for m in memories if not triage.settled(str(m["id"]))]
+    llm_memories = [m for m in active_memories if not triage.settled(str(m["id"]))]
 
     # 3. Single LLM call — skipped when triage settled every fact.
     t0 = time.perf_counter()
@@ -2998,7 +3014,7 @@ async def _process_memory_batch(
             max_observations_per_scope=max_obs,
             closest={
                 str(m["id"]): [str(o.id) for o in r.results[:_CLOSEST_SHOWN]]
-                for m, r in zip(memories, per_fact_recalls, strict=True)
+                for m, r in zip(active_memories, per_fact_recalls, strict=True)
             },
         )
         if llm_memories
@@ -3430,8 +3446,14 @@ async def _process_memory_batch(
                     if reaskable_ids:
                         # The complement of the ``no_durable_knowledge`` result below: exactly the
                         # facts the caller re-asks, so none is re-asked already stamped (#7026).
-                        addressed = per_memory_created | per_memory_updated | per_memory_merged
-                        addressed |= set(triage.chatter) | set(honored_skips)
+                        addressed = (
+                            per_memory_created
+                            | per_memory_updated
+                            | per_memory_merged
+                            | already_covered_ids
+                            | set(triage.chatter)
+                            | set(honored_skips)
+                        )
                         stamp_ids = [i for i in stamp_ids if str(i) not in reaskable_ids or str(i) in addressed]
                     if stamp_ids:
                         await get_memories().mark_consolidated(
@@ -3461,6 +3483,8 @@ async def _process_memory_batch(
             results.append({"action": "multiple", **counts, "total_actions": total})
         elif total == 1:
             results.append({"action": next(k for k, v in counts.items() if v)})
+        elif mid in already_covered_ids:
+            results.append({"action": "skipped", "reason": "already_consolidated_in_scope"})
         elif mid in triage.chatter:
             results.append({"action": "skipped", "reason": "triage_chatter"})
         elif mid in honored_skips:
